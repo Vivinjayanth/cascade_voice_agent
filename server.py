@@ -501,6 +501,15 @@ class Call:
                 switched = True
             before = len(self.state.conditions)
             problems = self.state.apply(head, self.current, said)
+            if self.state.unplaced and attempt == 0:
+                # Said, and about to be lost: the reply is read once more, for that only.
+                await stream.aclose()
+                self.log.add("reading", attempt=attempt, reading=head, unplaced=self.state.unplaced)
+                self.log.n["llm_repeats"] += 1
+                turn["repeated"] = "an illness was named and not put down"
+                notes = [f'They named "{self.state.unplaced}", and it is not under Conditions. If THEY have it, put it in "new" with a short English name and what they told of it. If it is someone else\'s, or is there already under another name, leave "new" out.']
+                continue
+            self.state.place(self.current)
             nxt = self.state.next_id()
             self.log.add("reading", attempt=attempt, reading=head, code_next=nxt, problems=problems)
             if nxt == "END":

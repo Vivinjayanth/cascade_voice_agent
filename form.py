@@ -82,6 +82,10 @@ for _id, _text, _if in FORM:
         AFTER_YES.setdefault(_id[:-1], []).append(_id)
 #: Screening questions where a yes must name a condition: those with nothing of their own to ask after it.
 NAMES_CONDITION = {i for i, _, _ in FORM if re.fullmatch(r"Q\d+", i)} - set(AFTER_YES)
+#: "Any unexplained symptoms?": a yes here has no card of its own.
+SYMPTOMS = {i for i in NAMES_CONDITION if not any(i in qs for qs, _ in CARDS.values())}
+#: Lines whose answer can bring up an illness nobody asked about: "What condition is each medicine for?", "Anything else?"
+MAY_NAME_ILLNESS = {i for i, t, _ in FORM if re.search(r"condition is each|describe the condition|other health-related", t)}
 
 
 def _form() -> list[Item]:
@@ -214,6 +218,46 @@ OWN_NO = re.compile(r"^(?:ಇಲ್ಲ|नहीं|नही|नाही|இ�
 OWN_YES = re.compile(r"^(?:ಹೌದು|हाँ|हां|जी हाँ|जी हां|होय|हो|ஆம்|ஆமாம்|అవును|അതെ|হ্যাঁ|હા|ਹਾਂ|ହଁ)(?=[\s,.।!]|$)")
 
 
+_NUMBERS = {w: n for n, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split())}
+_NUMBERS |= {w: n * 10 for n, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)}
+_N = rf"(?:\d+(?:\.\d+)?|{'|'.join(_NUMBERS)})"
+_SPAN = re.compile(rf"\b(?:{_N}|an?|few|several|couple of|half an?)[\s-]*(?:more |full )?(?:hour|day|night|week|month|year)s?\b|\b(?:overnight|same day|day ?care|since|until|childhood|lifelong)\b", re.I)
+#: "10 a day", "twice a week": how much, not for how long.
+_RATE = re.compile(rf"\b(?:{_N}|once|twice|times|half)\b[^,;.]{{0,25}}?\b(?:an?|per|every|each)\s+(?:day|night|week|month)\b", re.I)
+_AMOUNT = re.compile(rf"\b(?:{_N}|half|an?|few|several|couple)\b|\d", re.I)
+_MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+_WHEN = re.compile(rf"\b(?:19|20)\d\d\b|\bago\b|\blast\b|yesterday|today|recent|since|child|\bage\b|\b(?:{'|'.join(_MONTHS)})[a-z]*\b", re.I)
+
+
+def iso_date(value: str) -> str:
+    """"12th March 1988", "March 12, 1988" or "12/3/1988" as 1988-03-12; anything else as it is."""
+    name = rf"({'|'.join(_MONTHS)})[a-z]*"
+    if m := re.search(rf"\b(\d\d?)(?:st|nd|rd|th)?\W+(?:of )?{name}\W+(\d{{4}})\b", value, re.I):
+        day, month, year = m[1], _MONTHS.index(m[2].lower()) + 1, m[3]
+    elif m := re.search(rf"\b{name}\W+(\d\d?)(?:st|nd|rd|th)?\W+(\d{{4}})\b", value, re.I):
+        day, month, year = m[2], _MONTHS.index(m[1].lower()) + 1, m[3]
+    elif m := DATE.search(value):
+        day, month, year = m[1], m[2], m[3]
+    else:
+        return value
+    return f"{year}-{int(month):02}-{int(day):02}"
+
+
+def lacks(text: str, value: str) -> str:
+    """What the line asks for that the answer has not told: "When and for how many days?" - "In 2021" lacks how long."""
+    if not value.isascii() or re.match(rf"(?:no|none|never|nothing|not)\b|{DONT_KNOW[1:]}", value, re.I):
+        return ""
+    when = re.search(r"\bwhen\b.*\band\b|\bdates?\b", text, re.I)
+    out = []
+    if when and not _WHEN.search(value):
+        out.append("when it was")
+    if re.search(r"quantity|units per day", text, re.I) and not _AMOUNT.search(_SPAN.sub(" ", value)):
+        out.append("how much a day")
+    if re.search(r"how many (?:days|weeks|years)|how long|duration", text, re.I) and not _SPAN.search(_RATE.sub(" ", value)) and (when or "quantity" in text or not re.fullmatch(r"\D{0,12}\d+\D{0,3}", value)):
+        out.append("for how many years" if "how many years" in text else "for how long")
+    return " and ".join(out)
+
+
 def is_question(text: str) -> bool:
     """Can be read out as it stands; "Surgical: Procedure name, date ..." cannot."""
     return text.endswith("?") and not re.match(r"If |For (?!previous)|(?!What|Which|How|Was|Were)[A-Z][^?:.]{1,60}: (?=[A-Z])", text)
@@ -227,6 +271,7 @@ class State:
         self.notes: list[str] = []  # told, and belongs to no question yet
         self.ended = ""  # why the call stops early
         self.stopping = False  # asked whether they want to stop
+        self.unplaced = ""  # an illness they named that is under no condition yet
 
     # -- reading it -------------------------------------------------------------------------
     def all_items(self) -> list[Item]:
@@ -280,12 +325,19 @@ class State:
         cid = f"C{len(self.conditions) + 1}"
         items = [Item(f"{cid}.{n}", t, o) for n, (t, o) in enumerate(CARDS[card][1], 1)]
         self.conditions.append(Condition(cid, name, card, question, items))
+        asked = [i for i in self.form if i.id in CARDS[card][0]]
+        if asked and question not in CARDS[card][0] and all(i.status == "done" and _is(i.value, "no") for i in asked):
+            asked[0].before.append(asked[0].value)
+            asked[0].value = f"yes, told later: {name}"
+            self._flag(f"{name}: said no when asked about it, told later.")
+        if question in SYMPTOMS:
+            self._flag(f"Symptom now, without a diagnosis: {name}")
         return self.conditions[-1]
 
     def apply(self, got: dict, current: str, said: str = "") -> list[str]:
         """Takes one reading of a reply. Returns what the agent must put right before going on (said to the model)."""
         problems: list[str] = []
-        got = dict(got)
+        got, self.unplaced = dict(got), ""
         waiting, self.stopping = self.stopping, False
         if waiting and got.get("act") != "stop":
             if YES.match(said) and not got.get("new") and len(said.split()) <= 6:
@@ -297,6 +349,12 @@ class State:
         elif current[:1] == "Q" and not got.get("new") and LANGUAGE.search(said):
             got = {"act": "repeat", "next": current}
         act = str(got.get("act") or "answer")
+        if act == "question" and isinstance(got.get("a"), dict):
+            told = OWN_YES.sub("yes", str(next((v for k, v in got["a"].items() if line_id(k) == current), "")))
+            if _is(told, "yes") and len(told.split()) > 1:
+                # "Yes, some chest pain. Is it a heart attack?": the answer counts, and the question gets a reply.
+                act = got["act"] = "answer"
+                problems.append("They also asked you something. First answer that in one short sentence, never with a diagnosis or advice (a doctor will look at it), then ask the line below.")
         asking = self.item(current)
         if act == "answer" and current[:1] == "Q" and asking and asking.asks < 2 and got.get("lang") in (None, "", "en-IN") and is_stray(said, asking.text):
             # Once only: said again after a second asking, it is taken for the name of an illness we do not know.
@@ -321,7 +379,7 @@ class State:
                 for n, value in (told.items() if made and isinstance(told, dict) else ()):
                     item = self.item(f"{made.id}.{str(n).split('.')[-1]}")
                     # A number they never said is the model's own: left open, and asked.
-                    if item and value and not _says_nothing(item, str(value)) and not (said and re.search(r"\d\d", str(value)) and not re.search(r"\d", said)) and not self._check(item, str(value)):
+                    if item and value and not lacks(item.text, str(value)) and not _says_nothing(item, str(value)) and not (said and re.search(r"\d\d", str(value)) and not re.search(r"\d", said)) and not self._check(item, str(value)):
                         item.value, item.status = " ".join(str(value).split())[:400], "done"
         fresh = self.conditions[known:]
         years = re.findall(r"\b(?:19|20)\d\d\b", said)
@@ -329,7 +387,7 @@ class State:
             # "Diabetes since 2016": never followed by "when were you diagnosed?".
             # ponytail: one illness and one year only; with more, the model has to tell which is whose.
             for item in fresh[0].items:
-                if item.status == "open" and re.fullmatch(r"When were you (?:first )?diagnosed(?: with this condition)?\?", item.text):
+                if item.status == "open" and re.fullmatch(r"When were you (?:first )?diagnosed(?: with this condition)?\?", item.text) and not self._check(item, years[0]):
                     item.value, item.status = years[0], "done"
         note = " ".join(str(got.get("note") or "").split())[:200]
         if note and note not in self.notes:
@@ -375,18 +433,30 @@ class State:
             if iid == "A3":
                 value = re.sub(r"^(?:yes,? )?(?:my (?:full )?name is|i am|this is)\s+", "", value, flags=re.I)
                 value = re.sub(r"\s*\d.*$", "", value) or value  # "Arun Mehta531985": a date run into the name
+            if iid == "A4":
+                value = iso_date(value)
             feet = re.search(r"(\d)\s*(?:feet|foot|ft|')\W*(?:and\s*)?(\d{1,2})?", value, re.I) if iid == "A6" and "cm" not in value else None
             if feet:
                 value = f"{round(int(feet[1]) * 30.48 + int(feet[2] or 0) * 2.54)} cm"
             if re.fullmatch(r"\d+(?:\.\d+)?", value) and iid in ("A6", "A7"):
                 value += " cm" if iid == "A6" else " kg"
+            earlier = self._told_before(item) if _is(value, "no") and iid[0] == "Q" and not item.odd else ""
+            if earlier:
+                item.odd.append(value)
+                problems.append(f"{iid}: they say no, but earlier they told of {earlier}. It is NOT saved. Remind them of that in a friendly way and ask whether it is right.")
+                continue
+            missing = lacks(item.text, value) if iid[0] == "C" else ""
+            if missing and iid != current and not item.asks and "how much" in missing:
+                continue  # filled from words that do not tell it: it is asked
             problem = self._check(item, value)
             if problem:
                 problems.append(problem)
                 continue
             if item.status == "done" and item.value and item.value != value:
                 item.before.append(item.value)
-            elif item.more and item.value and not unknown:
+            elif item.more and item.value and unknown:
+                value = f"{item.value}; {item.more}: don't know"  # what they did tell is kept
+            elif item.more and item.value:
                 # The missing part of an answer: added to the first part, which must not be lost.
                 old, new = (set(re.findall(r"\w+", v.lower())) for v in (item.value, value))
                 if len(old & new) < len(old) / 2:
@@ -397,7 +467,11 @@ class State:
                 item.more = "dosage and how often"
             if first and not item.more and not unknown and re.search(r"\bnames?\b", item.text, re.I) and "dosage" in item.text and value.isascii() and re.search(r"\d", value) and not re.search(r"[a-z]{3,}", DOSE_WORDS.sub(" ", value), re.I):
                 item.more = "the name of the medicine"
+            if not item.more and not unknown and iid[0] == "C":
+                item.more = lacks(item.text, value)
             item.status = "open" if item.more and item.asks < MAX_ASKS - 1 else "done"
+            if iid[0] == "Q" and item.odd and _is(value, "no"):
+                item.flag = "said no again, against what they told earlier"
             if item.more and item.status == "done":
                 item.flag = f"still missing: {item.more}"
             if said and iid != "A4" and re.search(r"\b(?:19|20)\d\d\b", value) and not re.search(r"\d", said):
@@ -407,6 +481,8 @@ class State:
             if item and item.only_if and item.status == "open":
                 item.status = "skipped"
         self._follow_on()
+        if act == "answer" and not fresh and not self.ended:
+            self._look_for_illness(current)
         # Asked often enough: left for a person, never asked for ever.
         cur = self.item(current)
         if cur and cur.status == "open" and cur.asks >= (6 if current == "R1" or act in ("repeat", "question") else MAX_ASKS):
@@ -416,6 +492,46 @@ class State:
                 cur.status, cur.flag = ("done", cur.flag) if cur.value else ("unanswered", "asked and not answered")
             problems = [p for p in problems if not p.startswith(current + ":")]
         return problems
+
+    def _told_before(self, asked: Item) -> str:
+        """What is on the form already that a "no" to this question goes against. ponytail: hospital stays, surgery and medicines only."""
+        stay = re.search(r"hospitali[sz]", asked.text)
+        pills = re.search(r"taking any medicines(?!.*not discussed)", asked.text)
+        for c in self.conditions if stay or pills else []:
+            for i in c.items if not c.dropped else []:
+                low = i.value.lower()
+                if i.status != "done" or re.match(rf"(?:no|none|never|not|nothing)\b|{DONT_KNOW[1:]}|non.?surg", low):
+                    continue
+                if stay and (re.search(r"\b(?:hospitali[sz]ed|admitted|inpatient|surg(?:ery|ical)|operat)", low) or (_is(low, "yes") and re.search(r"(?:been|you) hospitali[sz]ed(?! or)", i.text))):
+                    return f"{'surgery' if re.search('surg|operat', low) else 'a hospital stay'} for {c.name}"
+                if pills and "dosage" in i.text and re.search(r"[a-z]{4,}", low):
+                    return f"a medicine for {c.name} ({i.value[:60]})"
+        return ""
+
+    def _look_for_illness(self, current: str) -> None:
+        """Sets ``unplaced`` where the answer names an illness or symptom that no condition stands for yet."""
+        item = self.item(current)
+        value = re.sub(r"^yes\W*", "", item.value, flags=re.I) if item else ""
+        if not value or _is(item.value, "no") or re.search(DONT_KNOW, value, re.I):
+            return
+        if current in SYMPTOMS:
+            named = [] if any(c.question == current and not c.dropped for c in self.conditions) else [value]
+        elif current in MAY_NAME_ILLNESS:
+            known = " ".join(f"{c.name} {c.card}" for c in self.conditions if not c.dropped).lower()
+            named = re.findall(r"\bfor (?:my |the |his |her )?([^,;.]+?)(?=[,;.]| and |$)", value) if "each medicine" in item.text else [value]
+            named = [n for n in named if not any(w[:5] in known for w in re.findall(r"[a-z]{4,}", n.lower()))]
+        else:
+            return
+        self.unplaced = "; ".join(named)
+
+    def place(self, current: str) -> None:
+        """The model was asked for the illness and named none: a symptom gets the general questions, the rest goes to a person."""
+        if self.unplaced and current in SYMPTOMS:
+            self.add_condition(UNIVERSAL, self.unplaced, current)
+            self._follow_on()
+        elif self.unplaced:
+            self._flag(f"They said \"{self.unplaced}\": check whether questions about it are still to be asked.")
+        self.unplaced = ""
 
     def _follow_on(self) -> None:
         """What one answer means for other questions - rules, not the model's to forget."""
@@ -445,7 +561,7 @@ class State:
         for q in NAMES_CONDITION:
             i = val[q]
             named = any(c.question == q and not c.dropped for c in self.conditions)
-            if i.status == "done" and _is(i.value, "yes") and not named and i.asks < MAX_ASKS and not i.flag:
+            if i.status == "done" and _is(i.value, "yes") and not named and i.asks < MAX_ASKS and not i.flag and not i.odd:
                 # "Yes" to a list of illnesses says nothing until it is known which.
                 told = any(q in CARDS[c.card][0] for c in self.conditions if not c.dropped)
                 if not told:
@@ -469,15 +585,14 @@ class State:
                 born = date(*map(int, m.groups())) if m else None
             except ValueError:
                 born = None
-            if born is None:
+            if m and born is None:
+                why = "there is no such day in the calendar"
+            elif born is None:
                 why = "the full date (day, month and year) was not heard"
             elif not 0 <= (date.today() - born).days <= 115 * 366:
                 why = "that date of birth is not possible"
-        elif item.id[0] == "C" and re.search(r"^When|consultation", item.text):
-            from_year = int((self.item("A4").value or "1900")[:4]) if re.match(r"\d{4}", self.item("A4").value or "") else 1900
-            wrong = [y for y in re.findall(r"\d{4,}", value) if not from_year <= int(y) <= date.today().year]
-            if wrong:
-                why = f"{wrong[0]} cannot be the year"
+        elif item.id[0] == "C" and "blood pressure reading" not in item.text:
+            why = self._odd_time(item.text, value)
         elif "blood pressure reading" in item.text:
             wrong = [x for x in re.findall(r"\d+", value) if int(x) > 300]
             if wrong:
@@ -490,6 +605,25 @@ class State:
             item.flag = f"unverified: {why}"
             return ""
         return f"{item.id}: {why} (heard: {value}). It is NOT saved. Say what you heard and ask again."
+
+    def _odd_time(self, text: str, value: str) -> str:
+        """A time that cannot be: before they were born, still to come, or longer than their life."""
+        today, born = date.today(), re.match(r"\d{4}", self.item("A4").value or "")
+        born = int(born[0]) if born else 1900
+        dated = re.search(r"\bwhen\b|\bdates?\b|consultation|diagnosed|since", text, re.I)
+        for y in re.findall(r"\b\d{4,}\b(?!\s*(?:mg|mcg|ml|iu|units?|steps|cal))" if dated else r"\b(?:19|20)\d\d\b(?!\s*(?:mg|mcg|ml|iu|units?|steps|cal))", value, re.I):
+            if not born <= int(y) <= today.year:
+                return f"{y} cannot be the year" + (", it is still to come" if today.year < int(y) < 2200 else ", they were not born yet" if 1800 < int(y) < born else "")
+        for m in re.finditer(rf"\b({'|'.join(_MONTHS)})[a-z]*\W+(?:\d\d?\w*\W+)?{today.year}\b|\b{today.year}-(\d\d)\b", value, re.I):
+            if (int(m[2]) if m[2] else _MONTHS.index(m[1].lower()) + 1) > today.month:
+                return f"{m[0]} is still to come"
+        if dated and re.search(r"\b(?:tomorrow|next (?:week|month|year))\b", value, re.I) and not re.search(r"\b(?:last|ago|yesterday)\b", value, re.I):
+            return "that day is still to come"
+        for n in re.findall(rf"\b({_N})[\s-]*years?\b(?! old)", value, re.I):
+            years = float(_NUMBERS.get(n.lower(), n))
+            if years > today.year - born:
+                return f"{n} years is longer than they have lived"
+        return ""
 
     def _flag(self, text: str) -> None:
         if text not in self.flags:

@@ -1,11 +1,13 @@
 """python test_app.py - the form's rules, and whole calls against a pretend Sarvam on this computer (no key, no cost)."""
 import asyncio
 import base64
+import copy
 import json
 import os
 import re
 import tempfile
 import time
+from datetime import date
 from pathlib import Path
 
 PAGE = int(os.getenv("TEST_PORT", "8778"))  # and the next one for the pretend Sarvam
@@ -58,7 +60,7 @@ def test_every_condition_question_is_asked_before_the_list_goes_on():
     seen = []
     while s.next_id()[0] == "C":
         i = s.next_id(); seen.append(i); s.asked(i)
-        s.apply({"a": {i: "told 1"}, "skip": ["C1.5", "C1.6"] if i == "C1.3" else []}, i)
+        s.apply({"a": {i: "told 1, last year, for 3 days"}, "skip": ["C1.5", "C1.6"] if i == "C1.3" else []}, i)
     assert seen == [f"C1.{n}" for n in range(1, 12) if n not in (5, 6)] + [f"C2.{n}" for n in range(1, 9)] and s.next_id() == "Q3"
 
 
@@ -153,6 +155,117 @@ def test_a_no_to_the_summary_or_the_declaration():
     s.asked("R1"); s.apply({"a": {"A7": "80 kg"}}, "R1", "My weight is 80."); assert s.next_id() == "R1"
     s = at("R1"); s.apply({"a": {"R1": "no"}}, "R1", "No, nothing to add."); assert s.next_id() == "D1" and not s.flags
     s = at("D1"); s.apply({"a": {"D1": "no"}}, "D1", "No."); assert s.next_id() == "END" and s.flags
+
+
+def bp(born="1988-03-12"):
+    s = at("Q1"); s.item("A4").value = born
+    s.apply({"a": {"Q1": "yes"}, "new": [{"card": "Hypertension", "name": "high blood pressure"}]}, "Q1", "Yes, BP.")
+    return s
+
+
+def line(s, text, card=""):
+    return next(i for c in s.conditions if card in c.card for i in c.items if i.text.startswith(text))
+
+
+def say(s, item, value, **k):
+    s.asked(item.id)
+    return s.apply({"a": {item.id: value}, **k}, item.id)
+
+
+def test_an_answer_with_a_question_in_it_counts():
+    got = {"act": "question", "a": {"Q15": "yes, some chest pain"}, "next": "Q15"}
+    s = at("Q15"); assert "asked you something" in s.apply(got, "Q15", "...")[0] and s.unplaced == "some chest pain"
+    s.place("Q15")  # the model named it neither the second time
+    assert s.conditions[0].name == "some chest pain" and s.next_id() == "C1.1" and any("chest pain" in f for f in s.flags)
+    s = at("Q15"); s.apply({**got, "new": [{"card": "UNIVERSAL", "name": "chest pain"}]}, "Q15", "...")
+    assert not s.unplaced and s.conditions[0].name == "chest pain" and s.next_id() == "C1.1"
+    s = at("Q15"); s.apply({"act": "question", "next": "Q15"}, "Q15", "..."); assert s.next_id() == "Q15"
+    s = at("Q15"); s.apply({"a": {"Q15": "no"}}, "Q15", "No."); assert s.next_id() == "Q16" and not s.unplaced
+
+
+def test_times_that_cannot_be():
+    today = date.today()
+    s = bp(); when = line(s, "When were you diagnosed")
+    for wrong in ("1975", str(today.year + 1)):
+        assert say(bp(), when, wrong), wrong
+    s = bp(); assert not say(s, line(s, "When were"), "2018")
+    last = "When was your last consultation"
+    for wrong in (f"15 January {today.year + 1}", "next month", f"{today.year + 1}-01-15"):
+        s = bp(); assert say(s, line(s, last), wrong), wrong
+    for fine in ("last month", "last month, next visit next month", "2 weeks ago", "yesterday", f"January {today.year}"):
+        s = bp(); assert not say(s, line(s, last), fine), fine
+    s = at("Q1"); s.item("A4").value = "1988-03-12"
+    s.apply({"a": {"Q1": "yes"}, "new": [{"card": "Hypertension", "name": "BP"}]}, "Q1", "BP since 2035"); assert s.next_id() == "C1.1"
+    s = smoker(); quit = line(s, "If stopped"); assert say(s, quit, "2035") and quit.status == "open" and not quit.value
+    assert not say(s, quit, "2022") and quit.value == "2022"
+    much = "What is the quantity"
+    for wrong in ("10 a day, 60 years", "ten a day for sixty years"):
+        s = smoker(); assert say(s, line(s, much), wrong), wrong
+    s = smoker(); assert not say(s, line(s, much), "10 a day for 6 years") and line(s, much).status == "done"
+    s = bp(); assert not say(s, line(s, "If yes: Name"), "Metformin 2500 mg, once a day")
+    s = bp(); pressure = line(s, "What is your most"); assert say(s, pressure, "1400 by 90") and not say(s, pressure, "140 by 90")
+
+
+def test_a_birth_date_in_words():
+    for said, kept in (("12th March 1988", "1988-03-12"), ("March 12, 1988", "1988-03-12"), ("12/3/1988", "1988-03-12"), ("1988-03-12", "1988-03-12")):
+        s = at("A4"); assert not s.apply({"a": {"A4": said}}, "A4", "...") and s.item("A4").value == kept
+    for said in ("30th February 1988", "1988-02-30"):
+        s = at("A4"); assert "no such day" in s.apply({"a": {"A4": said}}, "A4", "...")[0]
+    s = at("A4"); assert "was not heard" in s.apply({"a": {"A4": "1988"}}, "A4", "...")[0]
+
+
+def smoker():
+    s = at("Q20"); s.item("A4").value = "1988-03-12"
+    s.apply({"a": {"Q20": "smoked cigarettes in the past, quit now"}, "new": [{"card": "Tobacco / Smoking", "name": "smoking", "told": {"1": "cigarettes", "2": "smoked in the past", "3": "quit now"}}]}, "Q20", "...")
+    return s
+
+
+def test_what_is_missing_is_asked_for():
+    s = smoker(); much = line(s, "What is the quantity")
+    assert s.next_id() == much.id  # words without a number do not answer "how many"
+    s.apply({"a": {much.id: "smoked cigarettes in the past"}}, "Q20", "..."); assert not much.value
+    say(s, much, "10 a day"); assert s.next_id() == much.id and much.more == "for how many years"
+    say(s, much, "six years"); assert much.value == "10 a day; six years" and much.status == "done" and not much.flag
+    for first, more, then, kept in (("2021", "for how long", "three days", "2021; three days"), ("three days", "when it was", "2021", "three days; 2021"), ("2021", "for how long", "don't know", "2021; for how long: don't know")):
+        s = bp(); say(s, line(s, "Have you ever been hosp"), "yes"); stay = line(s, "If yes: When")
+        say(s, stay, first); assert stay.more == more and stay.status == "open", first
+        say(s, stay, then); assert stay.value == kept and stay.status == "done", stay.value
+    s = bp(); say(s, line(s, "Have you ever been hosp"), "yes"); stay = line(s, "If yes: When")
+    say(s, stay, "2021"); say(s, stay, "in 2021"); assert stay.status == "done" and "how long" in stay.flag  # never a third time
+    for text, value, want in (
+        ("If yes: When and for how many days?", "in 2021, for 3 days", ""), ("If hospitalized, how many days were you hospitalized?", "3", ""),
+        ("If hospitalized, how many days were you hospitalized?", "about a week", ""), ("Were you hospitalized? If yes, for how many days?", "no", ""),
+        ("Were you hospitalized? If yes, for how many days?", "yes", "for how long"), ("Surgical: Date and hospitalization duration.", "June 2018, three days", ""),
+        ("Surgical: Date and hospitalization duration.", "June 2018", "for how long"), ("If yes: When and what were the results?", "2023, all normal", ""),
+        ("What symptoms do you experience?", "sneezing", ""), ("If yes: When and for how many days?", "don't remember", ""),
+        ("Insulin: Type, units per day and frequency.", "Lantus, 12 units at night", ""), ("If yes: When and for how many days?", "2019 June, day care", "")):
+        assert form.lacks(text, value) == want, (text, value, form.lacks(text, value))
+
+
+def test_a_no_against_what_they_told_is_checked_once():
+    s = bp(); say(s, line(s, "Have you ever been hosp"), "yes"); say(s, line(s, "If yes: When"), "2021, three days")
+    for again, value in (("no", "no"), ("yes, the hospital stay", "yes, the hospital stay")):
+        t = copy.deepcopy(s); q = t.item("Q17")
+        for i in t.all_items():
+            if i.id != "Q17" and i.status == "open" and i.id[0] in "ACQ" and i.id not in ("Q18", "Q19", "Q20", "Q21"):
+                i.status = "skipped"
+        t.asked("Q17"); told = t.apply({"a": {"Q17": "no"}}, "Q17", "No.")
+        assert "a hospital stay for high blood pressure" in told[0] and t.next_id() == "Q17"
+        t.asked("Q17"); assert not t.apply({"a": {"Q17": again}}, "Q17", "...") and q.value == value and q.status == "done"
+        assert bool(q.flag) == (again == "no")
+    s = at("Q17"); assert not s.apply({"a": {"Q17": "no"}}, "Q17", "No.") and s.item("Q17").status == "done"  # nothing told: nothing to check
+    s = bp(); say(s, line(s, "Have you ever been hosp"), "no"); s.asked("Q17"); assert not s.apply({"a": {"Q17": "no"}}, "Q17", "No.")
+
+
+def test_an_illness_named_with_a_medicine_gets_its_questions():
+    said = {"Q16b": "Amlodipine for blood pressure, Metformin for sugar"}
+    s = bp(); s.item("Q2").value, s.item("Q2").status = "no", "done"; s.item("Q16").value, s.item("Q16").status = "yes", "done"
+    s.asked("Q16b"); s.apply({"a": said}, "Q16b", "..."); assert s.unplaced == "sugar"
+    s.apply({"a": said, "new": [{"card": "Diabetes", "name": "diabetes"}]}, "Q16b", "...")
+    assert not s.unplaced and s.conditions[1].card == "Diabetes" and s.item("Q2").value.startswith("yes") and s.item("Q2").before == ["no"]
+    s = at("M3"); s.apply({"a": {"M3": "yes, sugar since 2020"}}, "M3", "..."); assert s.unplaced
+    s.place("M3"); assert any("sugar" in f for f in s.flags) and not s.unplaced
+    s = bp(); s.asked("Q16b"); s.apply({"a": {"Q16b": "Amlodipine for blood pressure"}}, "Q16b", "..."); assert not s.unplaced
 
 
 def test_every_line_can_be_said_in_every_language():
@@ -347,7 +460,8 @@ ANSWERS = {
     "A2": {"a": {"A2": "yes"}}, "A3": {"a": {"A3": "Test Person"}}, "A4": {"a": {"A4": "1990-01-02"}}, "A5": {"a": {"A5": "male"}},
     "A6": {"a": {"A6": "175 cm"}}, "A7": {"a": {"A7": "72 kg"}}, "R1": {"a": {"R1": "yes"}}, "D1": {"a": {"D1": "yes"}},
     "Q2": {"a": {"Q2": "yes"}, "new": [{"card": "Diabetes", "name": "diabetes"}]},
-    **{f"C1.{n}": {"a": {f"C1.{n}": "told 1"}, "skip": ["C1.5", "C1.6"] if n == 3 else []} for n in range(1, 12)},
+    **{f"C1.{n}": {"a": {f"C1.{n}": "told 1, last year, for 3 days"}, "skip": ["C1.5", "C1.6"] if n == 3 else []} for n in range(1, 12)},
+    "Q16": {"a": {"Q16": "yes"}}, "Q16a": {"a": {"Q16a": "Metformin 500 mg twice a day"}}, "Q16b": {"a": {"Q16b": "Metformin for diabetes"}},
 }
 
 
@@ -373,7 +487,7 @@ async def call_whole(fake):
     ids |= {server.TRANSLATED["en-IN"][t]: i for t, i in ids.items() if t in server.TRANSLATED["en-IN"]}
     asked = [i for t in fake.spoken for i in [next((v for k, v in ids.items() if t.endswith(k)), None) or (re.findall(r"Asking no(\S+)", t) or [""])[0]] if i and i != "A2" and i != "closing"]
     want = ["A3", "A4", "A5", "A6", "A7", "Q1", "Q2"] + [f"C1.{n}" for n in (1, 2, 3, 4, 7, 8, 9, 10, 11)]
-    want += [f"Q{n}" for n in range(3, 22) if n != 18] + ["M1", "M2", "M3", "R1", "D1"]
+    want += [q for n in range(3, 22) if n != 18 for q in ([f"Q{n}"] + ["Q16a", "Q16b"] * (n == 16))] + ["M1", "M2", "M3", "R1", "D1"]
     assert asked == want, asked  # each once, in order: the wrong turns the model took were never spoken
     assert fake.spoken[0].startswith("Hello! I am calling") and fake.spoken[-1].startswith("Thank you for taking the time")
     assert s["api_calls"]["llm_repeats"] <= 4 and s["cost_rupees"]["total"] > 0 and s["latency_ms"]["reply_delay"]["median"] > 0
@@ -382,6 +496,26 @@ async def call_whole(fake):
     log = [json.loads(x) for x in (folder / "log.jsonl").read_text(encoding="utf-8").splitlines()]
     assert sum(x["event"] == "llm" for x in log) == s["api_calls"]["llm"] and all("messages" in x for x in log if x["event"] == "llm")
     assert (server.CALLS / "calls.csv").exists()
+
+
+async def call_checks(fake):
+    """A symptom told with a question in it, and a "no" that goes against the form, in a whole call."""
+    usual, tries = obedient({**ANSWERS, "C1.8": {"a": {"C1.8": "yes"}}, "C1.9": {"a": {"C1.9": "2021, three days"}}}), []
+
+    def brain(cur, said, msg):
+        if cur == "Q15" and "Write only the words" not in msg:
+            tries.append("They named" in msg)
+            new = {"new": [{"card": "UNIVERSAL", "name": "chest pain"}]} if tries[-1] else {}
+            return json.dumps({"act": "question", "a": {"Q15": "yes, some chest pain"}, **new, "next": "Q15"}) + "\nAsking noQ15 now, all right?"
+        return usual(cur, said, msg)
+
+    fake.brain = brain
+    end = (await ring(fake, answer_all))[-1]["report"]
+    assert tries == [False, True] and [c["name"] for c in end["conditions"]] == ["diabetes", "chest pain"]
+    assert all(a["status"] != "open" for a in end["conditions"][1]["answers"]) and end["complete"]
+    review = " | ".join(end["needs_review"])
+    assert "without a diagnosis: chest pain" in review and "against what they told earlier" in review, review
+    assert sum("They also asked you something" in str(m) for m in fake.requests) == 1  # their question is answered, once
 
 
 async def hear(fake, text, partial=False, lang="en-IN", sure=0.99):
@@ -471,7 +605,7 @@ async def other_site(_):
 
 
 async def calls():
-    for test in (call_whole, call_spoken, call_noisy, call_languages, call_broken, other_site):
+    for test in (call_whole, call_checks, call_spoken, call_noisy, call_languages, call_broken, other_site):
         fake = Fake()
         a = web.Application()
         a.add_routes([web.post("/v2/chat/completions", fake.llm), web.get("/text-to-speech/ws", fake.tts), web.get("/speech-to-text-realtime/ws", fake.hear)])
