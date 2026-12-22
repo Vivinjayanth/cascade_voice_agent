@@ -1,6 +1,6 @@
 """Makes script.txt, everything the agent asks and reads out, from the challenge document.
 
-    .venv\\Scripts\\python read_document.py "C:\\path\\HACKATHON CHALLENGE.docx"
+    .venv\\Scripts\\python backend/read_document.py "C:\\path\\HACKATHON CHALLENGE.docx"
 
 A changed document needs only this run again. Nothing of it is typed into the code.
 """

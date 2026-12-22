@@ -1,7 +1,7 @@
 """The stress-test call: what to say to the agent and what it should do. An invented person, never real health data.
 
-    .venv\\Scripts\\python stress_test.py dry        the whole call as text on the real language model, no voice (about 3 rupees)
-    .venv\\Scripts\\python stress_test.py pdf <file>  the sheet to read from (needs Chrome)
+    .venv\\Scripts\\python backend/stress_test.py dry        the whole call as text on the real language model, no voice (about 3 rupees)
+    .venv\\Scripts\\python backend/stress_test.py pdf <file>  the sheet to read from (needs Chrome)
 """
 # key: a form line, or "card.line". says: line 1, then what to say if she asks the same again; (own script, in English letters).
 # a third part is the note above the line; "[...]" is something to do, not to say. should: what a good agent does. trap: worth marking on the sheet.

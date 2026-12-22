@@ -1,7 +1,7 @@
 """Makes what is said aloud from the document's questions, once, with Sarvam: languages/<code>.json, one for each language. Run it after read_document.py.
 
-    .venv\\Scripts\\python translate.py            all languages, only what is missing
-    .venv\\Scripts\\python translate.py kn-IN hi-IN
+    .venv\\Scripts\\python backend/translate.py            all languages, only what is missing
+    .venv\\Scripts\\python backend/translate.py kn-IN hi-IN
 
 The files are plain text: a native speaker should read them, and can correct them by hand.
 """

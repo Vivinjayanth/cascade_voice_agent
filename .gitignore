@@ -4,3 +4,4 @@
 .venv/
 calls/
 __pycache__/
+brands.json
