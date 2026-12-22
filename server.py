@@ -511,7 +511,7 @@ class Call:
             was = self.state.item(self.current)
             if text and self.current[0] in "QM" and was and re.match(r"no\b", was.value, re.I):
                 agrees = False  # after a plain "no" the next question comes at once: no "Noted." twenty times
-            elif nxt == "R1" and self.current != "R1":
+            elif nxt == "R1":
                 agrees = False  # the summary is asked for on its own: the model tends to leave it out otherwise
             if text and (agrees or len(self.state.conditions) == before or attempt):
                 if not agrees:
@@ -529,6 +529,8 @@ class Call:
                     f"If the reply already tells that, put it in \"a\" and go to the line after."
                 ]
                 continue
+            if nxt == self.current == "R1" and head.get("act") != "repeat":
+                problems = problems + ["They have heard the summary: do NOT read it again. Say only what was changed or is unclear, in one short sentence, then ask whether everything else is correct, and nothing else."]
             return nxt, self.model(said, problems, nxt, turn)
         nxt = self.state.next_id()
         return nxt, None if nxt == "END" else self.model(said, notes, nxt, turn)

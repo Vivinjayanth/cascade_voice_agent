@@ -27,7 +27,7 @@ def at(qid):
     for i in s.form:
         if i.id == qid:
             break
-        i.status, i.value = ("skipped", "") if i.only_if else ("done", "no" if i.id[0] == "Q" else "yes")
+        i.status, i.value = ("skipped", "") if i.only_if else ("done", "no" if i.id[0] in "QM" else "yes")
     s.asked(qid)
     return s
 
@@ -137,6 +137,15 @@ def test_branches_of_the_other_cards():
 def test_a_no_to_what_was_not_asked_is_not_kept():
     s = at("Q5"); s.apply({"a": {"Q5": "no", "Q6": "no", "Q7": "yes", "D1": "yes"}}, "Q5", "no")
     assert s.next_id() == "Q6" and s.item("D1").status == "open" and s.item("Q7").value == "yes"
+
+
+def test_a_yes_to_the_summary_is_not_lost():
+    s = at("R1"); s.apply({"a": {"D1": "yes"}, "next": "END"}, "R1", "Yes, that is correct.")
+    assert s.item("R1").value == "yes" and s.next_id() == "D1"  # the declaration itself is still asked
+    s = at("R1"); s.apply({"act": "correct", "a": {"A7": "80 kg", "D1": "yes"}}, "R1", "My weight is 80.")
+    assert s.item("A7").value == "80 kg" and s.next_id() == "R1"
+    s = at("M1"); s.apply({"a": {"M1": "ಇಲ್ಲ"}}, "M1", "ಇಲ್ಲ."); assert s.item("M1").value == "no" and s.next_id() == "M2"
+    s = at("Q3"); s.apply({"a": {"Q3": "नहीं, कुछ नहीं"}}, "Q3"); assert s.item("Q3").value.startswith("no,")
 
 
 def test_every_line_can_be_said_in_every_language():

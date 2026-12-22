@@ -209,6 +209,11 @@ def _is(value: str, word: str) -> bool:
     return re.match(rf"{word}\b", value.strip(), re.I) is not None
 
 
+#: The model now and then keeps a yes or no in the caller's own language; the rules and the report need it in English.
+OWN_NO = re.compile(r"^(?:ಇಲ್ಲ|नहीं|नही|नाही|இல்லை|లేదు|ഇല്ല|না|ના|ਨਹੀਂ|ନା)(?=[\s,.।!]|$)")
+OWN_YES = re.compile(r"^(?:ಹೌದು|हाँ|हां|जी हाँ|जी हां|होय|हो|ஆம்|ஆமாம்|అవును|അതെ|হ্যাঁ|હા|ਹਾਂ|ହଁ)(?=[\s,.।!]|$)")
+
+
 def is_question(text: str) -> bool:
     """Can be read out as it stands; "Surgical: Procedure name, date ..." cannot."""
     return text.endswith("?") and not re.match(r"If |For (?!previous)|(?!What|Which|How|Was|Were)[A-Z][^?:.]{1,60}: (?=[A-Z])", text)
@@ -341,8 +346,11 @@ class State:
         if born:  # name and date of birth in one breath
             answers["A3"] = str(answers["A3"])[: born.start()].strip(" ,.;-")
             answers.setdefault("A4", f"{born[3]}-{int(born[2]):02}-{int(born[1]):02}")
+        if current == "R1" and act == "answer" and "R1" not in answers and _is(str(answers.get("D1") or ""), "yes"):
+            answers["R1"] = answers.pop("D1")  # their yes to the summary, put down for the declaration that comes after it
         for iid, value in answers.items():
             item, value = self.item(iid), " ".join(str(value if value is not None else "").split())[:400]
+            value = OWN_YES.sub("yes", OWN_NO.sub("no", value))
             unknown = re.search(DONT_KNOW, value, re.I)
             if item and iid != current and not item.asks and (iid in ("A2", "R1", "D1") or (iid[0] in "QM" and not _is(value, "yes") and item.text.endswith("?") and not item.only_if)):
                 continue  # a "no" to a question that was not asked yet, or an agreement: it must be asked
