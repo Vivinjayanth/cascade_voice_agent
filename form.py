@@ -1,0 +1,508 @@
+"""The Tele-MER form: which questions there are, what is answered, and what comes next. No network, no model.
+
+The model reads a reply and proposes; this file decides. `State.apply` takes the model's reading, `State.next_id`
+is the only place that says which question is asked next.
+"""
+import re
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+
+MAX_ASKS = 3
+#: What the caller did, when it was not answering: nothing they said is kept for the question on the table.
+DONT_KNOW = r"^(?:don'?t|do not|does not|not) (?:know|remember|recall|sure)"
+#: Lines that can be half answered; a plain yes-or-no line cannot.
+HAS_PARTS = re.compile(r"C|A3|M[23]|[QM]\d+[a-z]")
+#: "Type 1, Type 2 or gestational?", "tablets or insulin?": one choice, or several, is the whole answer.
+CHOICE = re.compile(r"^(?:What|Which|How|Was|Are)\b[^:?]*:?[^?]* or [^?]*\?$")
+#: "Yes" says nothing to these.
+OPEN_QUESTION = re.compile(r"^(?:What|Which|When|How)\b")
+NOT_ANSWERS = {"repeat", "unclear", "complaint", "human", "question"}
+
+
+@dataclass
+class Item:
+    id: str
+    text: str
+    only_if: bool = False  # asked only when an earlier answer makes it apply
+    value: str = ""
+    more: str = ""  # what is still missing from a part answer
+    status: str = "open"  # open / done / skipped / unanswered
+    flag: str = ""  # why a person should look at it
+    asks: int = 0
+    cut: int = 0  # times they spoke over it: not heard to the end, so not counted as asked
+    before: list[str] = field(default_factory=list)  # answers the caller has since corrected
+    odd: list[str] = field(default_factory=list)  # values nobody could have
+
+
+@dataclass
+class Condition:
+    id: str
+    name: str
+    card: str
+    question: str
+    items: list[Item]
+    dropped: bool = False
+
+
+def _load(path: Path):
+    """script.txt, which read_document.py makes from the challenge document: all that is asked and read out."""
+    form, cards, texts, female = [], {}, {}, set()
+    add = None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("== "):
+            iid, text = line[3:].split(" ", 1)
+            if text.startswith("{female} "):
+                text = text.removeprefix("{female} ")
+                female.add(iid)
+            texts[iid] = text
+            if iid not in ("END", "STOP"):
+                form.append((iid, text, False))
+            subs = iter("abcdefgh")
+            add = lambda t, o, iid=iid, subs=subs: form.append((iid + next(subs), t, o))
+        elif line.startswith("-- "):
+            name, qs = line[3:].rsplit("@", 1)
+            items = []
+            cards[name.strip()] = (qs.split(), items)
+            add = lambda t, o, items=items: items.append((t, o))
+        else:
+            add(line.removeprefix("> "), line.startswith("> "))
+    return form, cards, texts, female
+
+
+FORM, CARDS, TEXTS, FEMALE = _load(Path(__file__).with_name("script.txt"))
+UNIVERSAL = "UNIVERSAL"
+#: "Medicines?" and what is asked after a yes to it.
+AFTER_YES: dict[str, list[str]] = {}
+for _id, _text, _if in FORM:
+    if _if:
+        AFTER_YES.setdefault(_id[:-1], []).append(_id)
+#: Screening questions where a yes must name a condition: those with nothing of their own to ask after it.
+NAMES_CONDITION = {i for i, _, _ in FORM if re.fullmatch(r"Q\d+", i)} - set(AFTER_YES)
+
+
+def _form() -> list[Item]:
+    return [Item(*x) for x in FORM]
+
+
+def line_id(text) -> str:
+    """The id at the start of what a model wrote for one: "A7 What is your weight?" is A7."""
+    m = re.match(r"\s*([A-Z]\d+(?:\.\d+|[ab])?)\b", str(text))
+    return m[1] if m else str(text).strip()
+
+
+#: Common words that show a reply in English letters is a real one. ponytail: a word list; a language model if it misses.
+ENGLISH = set(
+    "i i'm i've my me we you your it it's its this that these those he she they the a an and or but of for to in on at from since with "
+    "is am are was were be been do does did don't didn't doesn't have has had haven't not no none yes any all only what when where which "
+    "who how why can could would will take taking took use using feel had pain years year months month days day ago about around once "
+    "twice daily night morning think know remember sure understand please repeat again sorry problem nothing never always".split()
+)
+SHORT_NAMES = set("bp sugar haan han ha ji nahi nahin illa ila howdu haudu yeah yep nope okay ok".split())
+
+
+#: Said to someone else in the room, by their own word.
+ASIDE = re.compile(r"\b(?:not|wasn't|isn't) (?:talking|speaking|saying) (?:that )?(?:to|with|for) you\b|\b(?:ignore|forget) (?:that|it|this|me)\b", re.I)
+#: A reply that names a language is about the talk, not about their health.
+LANGUAGE_NAMES = {k: re.compile(v, re.I) for k, v in {
+    "en-IN": r"\benglish\b|अंग्रेज|इंग्लिश|ಇಂಗ್ಲಿ|ಇಂಗ್ಲೀ|ஆங்கில|ఇంగ్లీ|ഇംഗ്ലീ|ইংরেজি|અંગ્રેજી|ਅੰਗਰੇਜ਼ੀ",
+    "hi-IN": r"\bhindi\b|हिंदी|हिन्दी|ಹಿಂದಿ|இந்தி|హిందీ|ഹിന്ദി|হিন্দি|હિન્દી|ਹਿੰਦੀ", "kn-IN": r"\bkannada\b|कन्नड|ಕನ್ನಡ",
+    "ta-IN": r"\btamil\b|तमिल|தமிழ்", "te-IN": r"\btelugu\b|तेलुगु|తెలుగు", "ml-IN": r"\bmalayalam\b|മലയാളം", "mr-IN": r"\bmarathi\b|मराठी",
+    "bn-IN": r"\b(?:bengali|bangla)\b|বাংলা", "gu-IN": r"\bgujarati\b|ગુજરાતી", "pa-IN": r"\bpunjabi\b|ਪੰਜਾਬੀ", "od-IN": r"\b(?:odia|oriya)\b|ଓଡ଼ିଆ",
+}.items()}
+LANGUAGE = re.compile("|".join(v.pattern for v in LANGUAGE_NAMES.values()), re.I)
+#: "I answer in Kannada", "I do not know English": not the language they want from the agent.
+NOT_FOR_YOU = re.compile(r"\b(?:i|i'll|i'm|main|mai|naanu|nanu|naan|nenu|not|don't|no|nahi|nahin|illa|gottilla|baralla|barolla|barala)\b|मैं|नहीं|ನಾನು|ಇಲ್ಲ|ಲ್ಲ(?![^\s.,])|ಆಗಲಿಲ್ಲ|நான்|నేను", re.I)
+
+
+def asked_language(said: str) -> str:
+    """The language they ask the agent to speak, where the words settle it: "you ask in English, I answer in Kannada"."""
+    for part in re.split(r"[.,!?;।]+", said):
+        named = [k for k, v in LANGUAGE_NAMES.items() if v.search(part)]
+        if len(named) == 1 and not NOT_FOR_YOU.search(part):
+            return named[0]
+    return ""
+
+
+YES = re.compile(r"^\W*(?:yes|yeah|yep|sure|please|ok(?:ay)?|haan?|ji|howdu|haudu|हाँ|हां|जी|ಹೌದು)\b", re.I)
+DATE = re.compile(r"\b(\d{1,2})[\s/.-]+(\d{1,2})[\s/.-]+((?:19|20)\d\d)\b")
+
+
+def is_stray(said: str, question: str) -> bool:
+    """Words in English letters of which none is known, nor in the question: the room, not an answer ("Direct-aagi ondu")."""
+    words = re.findall(r"[a-z']+", said.lower()) if said.isascii() else []
+    known = [w for w in re.findall(r"[a-z]{4,}", question.lower())]
+    return bool(words) and not any(w in ENGLISH or w in SHORT_NAMES or any(w[:5] == k[:5] for k in known) for w in words)
+
+
+def _says_nothing(item: Item, value: str) -> bool:
+    return bool(OPEN_QUESTION.match(item.text)) and value.strip(" .!").lower() in ("yes", "true")
+
+
+def _hit(head: str, answer: str, name: str) -> bool | None:
+    """Whether the line that begins with ``head`` applies after ``answer``. None: the words do not settle it."""
+    answer = answer.lower()
+    said = re.sub(r"\b(?:no|not|without|never)\s+\w+", " ", answer)
+    if head in ("if yes", "if no", "if performed"):
+        return _is(answer, "no" if head == "if no" else "yes") if re.match(r"(?:yes|no)\b", answer) else None
+    if "stopped" in head:
+        return True if re.search(r"stopp|quit|gave up|given up", said) else False if re.search(r"still|continu|current", said) else None
+    if "outpatient" in head:
+        return "outpatient" in said or "opd" in said
+    if "hospitalized" in head or "inpatient" in head:
+        return bool(re.search(r"\binpatient|hospitali[sz]ed|admitted", said))
+    if "surgical" in head:
+        non = re.search(r"non.?surg|not surg|no surg|without surg|conservative", answer)
+        return bool(non) if head.startswith("non") else "surg" in said and not non
+    if head.startswith("for ") or re.match(r"if [a-z]+$", head):  # "For liver disease", "If psoriasis"
+        said += " " + name.lower()
+    elif head.startswith("if "):
+        return None
+    return any(w[:6] in said or w[:6] in name.lower() for w in re.findall(r"[a-z]{3,}", head) if w not in ("for", "and", "disease", "treatment", "the"))
+
+
+def _branches(items: list[Item], name: str = "") -> None:
+    """"Insulin: ..." is asked only of someone who said insulin; "If yes: ..." only after a yes. Where the answer names
+    none of the branches, they stay open for the model to judge."""
+    groups, parent, top = [], None, None
+    for i in items:
+        if not i.only_if:
+            parent = top = i
+            groups.append((i, []))
+        elif top:
+            # "For gallbladder stones, was it surgical or not?" has branches of its own, up to the next "For ...".
+            if i.text.startswith("For "):
+                parent = top
+            next(g for g in groups if g[0] is parent)[1].append(i)
+            if i.text.startswith("For ") and i.text.endswith("?") and " or " in i.text:
+                parent = i
+                groups.append((i, []))
+    for parent, kids in groups:
+        if parent.status == "skipped":
+            for k in kids:
+                k.status = "skipped" if k.status == "open" else k.status
+        if parent.status != "done" or not kids:
+            continue
+        hit = {k.id: _hit(re.split(r"[:,]", k.text.lower())[0], parent.value, name) for k in kids}
+        low = parent.value.lower()
+        several = " or " in parent.text and (not parent.value.isascii() or re.search(r"\b(?:and|both|plus|aur|dono|mattu|eradu)\b|[,&+]", low))
+        choice = [k for k in kids if not re.match(r"(?:if|for)\b", k.text.lower())]
+        if several and choice == kids and sum(map(bool, hit.values())) == 1 and not re.search(r"\b(?:no|not|without|never|only)\b", low) and len(kids) > 2:
+            continue  # they named more than was recognised ("insulin aur goli dono"): none is thrown away
+        if any(hit.values()) or any(k.text.lower().startswith("if ") for k in kids):
+            for k in kids:
+                if hit.get(k.id) is False and k.status == "open":
+                    k.status = "skipped"
+                elif hit.get(k.id) and k.status == "skipped":
+                    k.status = "open"
+
+
+#: What is left of "500 mg twice a day" without these is nothing: the medicine was not named.
+DOSE_WORDS = re.compile(r"\b(?:\d[\d.,/]*|mg|mcg|ml|gm?|units?|tablets?|pills?|capsules?|drops?|once|twice|thrice|one|two|three|half|a|an|per|every|each|in|at|the|after|before|with|"
+                        r"times?|daily|day|night|morning|evening|afternoon|week|weekly|month|food|meals?|and|yes|of|it|i|take)\b", re.I)
+
+
+def _is(value: str, word: str) -> bool:
+    return re.match(rf"{word}\b", value.strip(), re.I) is not None
+
+
+def is_question(text: str) -> bool:
+    """Can be read out as it stands; "Surgical: Procedure name, date ..." cannot."""
+    return text.endswith("?") and not re.match(r"If |For (?!previous)|(?!What|Which|How|Was|Were)[A-Z][^?:.]{1,60}: (?=[A-Z])", text)
+
+
+class State:
+    def __init__(self):
+        self.form = _form()
+        self.conditions: list[Condition] = []
+        self.flags: list[str] = []
+        self.notes: list[str] = []  # told, and belongs to no question yet
+        self.ended = ""  # why the call stops early
+        self.stopping = False  # asked whether they want to stop
+
+    # -- reading it -------------------------------------------------------------------------
+    def all_items(self) -> list[Item]:
+        """In the order they are asked: who they are, then the conditions told of, then the list."""
+        told = [i for c in self.conditions if not c.dropped for i in c.items]
+        return [i for i in self.form if i.id[0] == "A"] + told + [i for i in self.form if i.id[0] != "A"]
+
+    def item(self, iid) -> Item | None:
+        return next((i for i in self.all_items() if i.id == iid), None)
+
+    def condition_of(self, iid: str) -> Condition | None:
+        return next((c for c in self.conditions if not c.dropped and any(i.id == iid for i in c.items)), None)
+
+    def next_id(self) -> str:
+        """The conditions told of are finished first, in the order they were told, then the list goes on."""
+        if self.ended:
+            return "END"
+        # A list question that is still being answered ("yes" - which one?) comes before its conditions.
+        return next((i.id for i in self.all_items() if i.status == "open"), "END")
+
+    # -- changing it ------------------------------------------------------------------------
+    def script(self, iid: str) -> str:
+        """The document's own line, where it is asked for the first time; else ""."""
+        item = self.item(iid)
+        return item.text if item and not item.asks and not item.more and iid != "R1" else ""
+
+    def opens(self, iid: str) -> str:
+        """The condition's name, where this is the first line asked about it."""
+        c = self.condition_of(iid)
+        return c.name if c and not any(i.asks for i in c.items) else ""
+
+    def not_heard(self, iid: str) -> None:
+        """They spoke over the question. A few times only: a noisy room must not keep one question up for ever."""
+        item = self.item(iid)
+        if item and item.asks and item.cut < MAX_ASKS:
+            item.asks, item.cut = item.asks - 1, item.cut + 1
+
+    def asked(self, iid: str) -> None:
+        item = self.item(iid)
+        if item:
+            item.asks += 1
+
+    def add_condition(self, card: str, name: str, question: str) -> Condition | None:
+        card = next((c for c in CARDS if c.lower() == str(card).strip().lower()), UNIVERSAL)
+        name = (str(name or "").strip() or card)[:80]
+        if name == UNIVERSAL:
+            return None
+        for c in self.conditions:
+            if not c.dropped and (c.name.lower() == name.lower() or (card != UNIVERSAL and c.card == card and "/" not in card)):
+                return None  # already being asked about
+        cid = f"C{len(self.conditions) + 1}"
+        items = [Item(f"{cid}.{n}", t, o) for n, (t, o) in enumerate(CARDS[card][1], 1)]
+        self.conditions.append(Condition(cid, name, card, question, items))
+        return self.conditions[-1]
+
+    def apply(self, got: dict, current: str, said: str = "") -> list[str]:
+        """Takes one reading of a reply. Returns what the agent must put right before going on (said to the model)."""
+        problems: list[str] = []
+        got = dict(got)
+        waiting, self.stopping = self.stopping, False
+        if waiting and got.get("act") != "stop":
+            if YES.match(said) and not got.get("new") and len(said.split()) <= 6:
+                got["act"] = "stop"
+            elif len(said.split()) <= 4:  # "No, go on" is no answer to the health question before it
+                got = {"act": "repeat", "next": current}
+        elif ASIDE.search(said):
+            got = {"act": "unclear", "next": current}
+        elif current[:1] == "Q" and not got.get("new") and LANGUAGE.search(said):
+            got = {"act": "repeat", "next": current}
+        act = str(got.get("act") or "answer")
+        asking = self.item(current)
+        if act == "answer" and current[:1] == "Q" and asking and asking.asks < 2 and got.get("lang") in (None, "", "en-IN") and is_stray(said, asking.text):
+            # Once only: said again after a second asking, it is taken for the name of an illness we do not know.
+            return ["Their words were not clear and may not have been meant for you. Say so in a few words and ask the same question again."]
+        if act == "human":
+            self._flag("The applicant asked to speak with a person.")
+        if act == "stop" and not waiting:
+            # "Bye, guys" may be for someone in the room.
+            self.stopping = True
+            return ["They may want to end the call, or were talking to someone else. Ask only this: do they want to stop the examination here? Do NOT ask the form's question now, nothing else."]
+        if act == "stop":
+            self.ended = "The applicant asked to stop the call."
+            self._flag(self.ended)
+            return problems
+        known = len(self.conditions)
+        for new in _list(got.get("new")) if act not in NOT_ANSWERS else []:
+            if isinstance(new, str):
+                new = {"card": new, "name": new}
+            if isinstance(new, dict):
+                made = self.add_condition(new.get("card", ""), new.get("name", ""), current)
+                told = new.get("told")
+                for n, value in (told.items() if made and isinstance(told, dict) else ()):
+                    item = self.item(f"{made.id}.{str(n).split('.')[-1]}")
+                    # A number they never said is the model's own: left open, and asked.
+                    if item and value and not _says_nothing(item, str(value)) and not (said and re.search(r"\d\d", str(value)) and not re.search(r"\d", said)) and not self._check(item, str(value)):
+                        item.value, item.status = " ".join(str(value).split())[:400], "done"
+        fresh = self.conditions[known:]
+        years = re.findall(r"\b(?:19|20)\d\d\b", said)
+        if len(fresh) == 1 and len(years) == 1:
+            # "Diabetes since 2016": never followed by "when were you diagnosed?".
+            # ponytail: one illness and one year only; with more, the model has to tell which is whose.
+            for item in fresh[0].items:
+                if item.status == "open" and re.fullmatch(r"When were you (?:first )?diagnosed(?: with this condition)?\?", item.text):
+                    item.value, item.status = years[0], "done"
+        note = " ".join(str(got.get("note") or "").split())[:200]
+        if note and note not in self.notes:
+            self.notes.append(note)
+        for cid in _list(got.get("drop")):
+            for c in self.conditions:
+                if c.id == cid:
+                    c.dropped = True
+                    self._flag(f"{c.name}: first told, then taken back by the applicant.")
+        more, answers = (
+            {line_id(k): v for k, v in got[key].items()} if isinstance(got.get(key), dict) else {} for key in ("more", "a")
+        )
+        born = DATE.search(str(answers.get("A3") or ""))
+        if born:  # name and date of birth in one breath
+            answers["A3"] = str(answers["A3"])[: born.start()].strip(" ,.;-")
+            answers.setdefault("A4", f"{born[3]}-{int(born[2]):02}-{int(born[1]):02}")
+        for iid, value in answers.items():
+            item, value = self.item(iid), " ".join(str(value if value is not None else "").split())[:400]
+            unknown = re.search(DONT_KNOW, value, re.I)
+            if item and iid != current and not item.asks and (iid in ("A2", "R1", "D1") or (iid[0] in "QM" and not _is(value, "yes") and item.text.endswith("?") and not item.only_if)):
+                continue  # a "no" to a question that was not asked yet, or an agreement: it must be asked
+            if item is None or not value or _says_nothing(item, value) or (iid == current and act in NOT_ANSWERS and not (unknown and act == "unclear")):
+                continue
+            if iid in ("A4", "A6", "A7") and item.status == "done" and (value == item.value or (said and not re.search(r"\d", said))):
+                # "My weight is wrong", and no new one: a model makes one up. The old one goes, and it is asked again.
+                item.before.append(item.value)
+                item.value, item.status, item.asks = "", "open", 0
+                problems.append(f"{iid}: they say it is wrong and gave no new value. It is empty now. Apologise and ask for it again.")
+                continue
+            if iid == "A3":
+                value = re.sub(r"^(?:yes,? )?(?:my (?:full )?name is|i am|this is)\s+", "", value, flags=re.I)
+                value = re.sub(r"\s*\d.*$", "", value) or value  # "Arun Mehta531985": a date run into the name
+            feet = re.search(r"(\d)\s*(?:feet|foot|ft|')\W*(?:and\s*)?(\d{1,2})?", value, re.I) if iid == "A6" and "cm" not in value else None
+            if feet:
+                value = f"{round(int(feet[1]) * 30.48 + int(feet[2] or 0) * 2.54)} cm"
+            if re.fullmatch(r"\d+(?:\.\d+)?", value) and iid in ("A6", "A7"):
+                value += " cm" if iid == "A6" else " kg"
+            problem = self._check(item, value)
+            if problem:
+                problems.append(problem)
+                continue
+            if item.status == "done" and item.value and item.value != value:
+                item.before.append(item.value)
+            elif item.more and item.value and not unknown:
+                # The missing part of an answer: added to the first part, which must not be lost.
+                old, new = (set(re.findall(r"\w+", v.lower())) for v in (item.value, value))
+                if len(old & new) < len(old) / 2:
+                    value = f"{item.value}; {value}"
+            first = not item.more
+            item.value, item.more = value, "" if unknown or not HAS_PARTS.match(iid) or CHOICE.match(item.text) or not re.search(r",|/| and |\?.+\?|:", item.text) else str(more.get(iid) or "")[:100]
+            if first and not item.more and not unknown and "dosage" in item.text and not re.search(r"\d", value) and not re.match(r"(?:no|yes|none|nothing)\b", value, re.I):
+                item.more = "dosage and how often"
+            if first and not item.more and not unknown and re.search(r"\bnames?\b", item.text, re.I) and "dosage" in item.text and value.isascii() and re.search(r"\d", value) and not re.search(r"[a-z]{3,}", DOSE_WORDS.sub(" ", value), re.I):
+                item.more = "the name of the medicine"
+            item.status = "open" if item.more and item.asks < MAX_ASKS - 1 else "done"
+            if item.more and item.status == "done":
+                item.flag = f"still missing: {item.more}"
+            if said and iid != "A4" and re.search(r"\b(?:19|20)\d\d\b", value) and not re.search(r"\d", said):
+                item.flag = f"check the year: they said \"{said[:80]}\""
+        for iid in _list(got.get("skip")):
+            item = self.item(line_id(iid))
+            if item and item.only_if and item.status == "open":
+                item.status = "skipped"
+        self._follow_on()
+        # Asked often enough: left for a person, never asked for ever.
+        cur = self.item(current)
+        if cur and cur.status == "open" and cur.asks >= (6 if current == "R1" or act in ("repeat", "question") else MAX_ASKS):
+            if current in NAMES_CONDITION and cur.more:
+                cur.status, cur.flag = "unanswered", "may have said yes, but not which condition"
+            else:
+                cur.status, cur.flag = ("done", cur.flag) if cur.value else ("unanswered", "asked and not answered")
+            problems = [p for p in problems if not p.startswith(current + ":")]
+        return problems
+
+    def _follow_on(self) -> None:
+        """What one answer means for other questions - rules, not the model's to forget."""
+        for c in self.conditions:
+            _branches(c.items, c.name)
+        val = {i.id: i for i in self.form}
+        for parent, kids in AFTER_YES.items():
+            if val[parent].status == "done":
+                for k in kids:
+                    if not _is(val[parent].value, "yes") and val[k].status == "open":
+                        val[k].status = "skipped"
+                    elif _is(val[parent].value, "yes") and val[k].status == "skipped":
+                        val[k].status = "open"
+        gender = val["A5"]
+        if gender.status == "done" and not re.search(r"\bfemale|\bwoman", gender.value, re.I) and _is(gender.value, "(?:male|man)"):
+            for k, i in val.items():
+                if k.rstrip("abcdefgh") in FEMALE:
+                    i.status = "skipped"
+        for k, i in val.items():
+            if "currently pregnant" in i.text and _is(i.value, "yes"):
+                self.add_condition(next((c for c in CARDS if "Pregnancy" in c), UNIVERSAL), "Pregnancy", k)
+        if val["A2"].status == "done" and _is(val["A2"].value, "no") and not self.ended:
+            self.ended = "The applicant did not agree to go on."
+            self._flag(self.ended)
+        for q in NAMES_CONDITION:
+            i = val[q]
+            named = any(c.question == q and not c.dropped for c in self.conditions)
+            if i.status == "done" and _is(i.value, "yes") and not named and i.asks < MAX_ASKS and not i.flag:
+                # "Yes" to a list of illnesses says nothing until it is known which.
+                told = any(q in CARDS[c.card][0] for c in self.conditions if not c.dropped)
+                if not told:
+                    i.status, i.more = "open", "which condition it is"
+            elif i.status == "open" and i.more == "which condition it is" and named:
+                i.status, i.more = "done", ""
+
+    def _check(self, item: Item, value: str) -> str:
+        """Why this value cannot be right, or "". Said again just the same, or a third time, it is kept and flagged."""
+        why = ""
+        n = re.search(r"\d+(?:\.\d+)?", value)
+        if item.id in ("A6", "A7"):
+            low, high, unit = (90, 230, "cm") if item.id == "A6" else (25, 250, "kg")
+            if not n:
+                why = "no number was heard"
+            elif not low <= float(n[0]) <= high:
+                why = f"{n[0]} {unit} is not possible for an adult"
+        elif item.id == "A4":
+            m = re.fullmatch(r"(\d{4})-(\d\d?)-(\d\d?)", value)
+            try:
+                born = date(*map(int, m.groups())) if m else None
+            except ValueError:
+                born = None
+            if born is None:
+                why = "the full date (day, month and year) was not heard"
+            elif not 0 <= (date.today() - born).days <= 115 * 366:
+                why = "that date of birth is not possible"
+        elif item.id[0] == "C" and re.search(r"^When|consultation", item.text):
+            from_year = int((self.item("A4").value or "1900")[:4]) if re.match(r"\d{4}", self.item("A4").value or "") else 1900
+            wrong = [y for y in re.findall(r"\d{4,}", value) if not from_year <= int(y) <= date.today().year]
+            if wrong:
+                why = f"{wrong[0]} cannot be the year"
+        elif "blood pressure reading" in item.text:
+            wrong = [x for x in re.findall(r"\d+", value) if int(x) > 300]
+            if wrong:
+                why = f"{wrong[0]} is not a blood pressure; it is two numbers, such as one over another"
+        if not why:
+            item.flag = ""
+            return ""
+        item.odd.append(value)
+        if (n and item.odd.count(value) >= 2) or len(item.odd) >= MAX_ASKS:
+            item.flag = f"unverified: {why}"
+            return ""
+        return f"{item.id}: {why} (heard: {value}). It is NOT saved. Say what you heard and ask again."
+
+    def _flag(self, text: str) -> None:
+        if text not in self.flags:
+            self.flags.append(text)
+
+    # -- the report -------------------------------------------------------------------------
+    def report(self) -> dict:
+        def row(i: Item) -> dict:
+            return {
+                "id": i.id, "question": "Consent to proceed" if i.id == "A2" else "Final declaration" if i.id == "D1"
+                else "Applicant confirmed the summary" if i.id == "R1" else i.text,
+                "answer": i.value, "status": i.status, "needs_review": i.flag or i.more, "corrected_from": i.before,
+            }
+
+        rows = {i.id: row(i) for i in self.form}
+        conditions = [
+            {"id": c.id, "name": c.name, "script": c.card, "told_at": c.question, "withdrawn": c.dropped, "answers": [row(i) for i in c.items]}
+            for c in self.conditions
+        ]
+        review = list(self.flags)
+        for r, where in [(r, "") for r in rows.values()] + [(r, c["name"] + ": ") for c in conditions if not c["withdrawn"] for r in c["answers"]]:
+            if r["status"] in ("open", "unanswered") or (r["status"] == "done" and (r["needs_review"] or _is(r["answer"], "(?:don'?t|do not|does not|not) (?:know|remember|sure)"))):
+                review.append(f"{where}{r['question']} - {r['needs_review'] or ('not asked or not finished' if r['status'] == 'open' else r['answer'] or 'not answered')}")
+        return {
+            "applicant": {k: rows[i]["answer"] for k, i in (("name", "A3"), ("date_of_birth", "A4"), ("gender", "A5"), ("height", "A6"), ("weight", "A7"))},
+            "consent": rows["A2"]["answer"],
+            "screening": [r for k, r in rows.items() if k[0] == "Q"],
+            "conditions": conditions,
+            "additional": [r for k, r in rows.items() if k[0] == "M"],
+            "confirmed": rows["R1"]["answer"], "declaration": rows["D1"]["answer"],
+            "also_told": self.notes, "needs_review": review, "complete": not self.ended and self.next_id() == "END",
+        }
+
+
+def _list(x) -> list:
+    return x if isinstance(x, list) else [x] if isinstance(x, (str, dict)) and x else []

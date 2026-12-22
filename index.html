@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tele-MER voice call</title>
+<style>
+:root{--bg:#f4f6f5;--card:#fff;--ink:#17211d;--soft:#5b6a63;--line:#dce3df;--go:#0b6e4f;--stop:#b3261e;--me:#e3f1eb;--warn:#8a5300;--warnbg:#fff3dc}
+@media(prefers-color-scheme:dark){:root{--bg:#101513;--card:#19201d;--ink:#e8eeeb;--soft:#9caba4;--line:#2c3632;--go:#2fa57c;--stop:#e2665d;--me:#1d3a30;--warn:#f0bd6a;--warnbg:#38290f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Segoe UI","Nirmala UI",system-ui,sans-serif;height:100vh;display:flex;flex-direction:column}
+header{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;padding:12px 20px;background:var(--card);border-bottom:1px solid var(--line)}
+h1{font-size:18px;margin:0 auto 0 0}h2{font-size:15px;margin:0 0 8px}
+button,select,input{font:inherit;color:inherit;border:1px solid var(--line);background:var(--card);border-radius:8px;padding:8px 14px}
+button{cursor:pointer;font-weight:600}button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--go);outline-offset:2px}
+#start{background:var(--go);color:#fff;border-color:transparent}#end{background:var(--stop);color:#fff;border-color:transparent}
+@media(prefers-color-scheme:dark){#start,#end{color:#0c1210}}
+#bar{display:flex;flex-wrap:wrap;gap:6px 24px;padding:8px 20px;border-bottom:1px solid var(--line);color:var(--soft);font-size:14px;font-variant-numeric:tabular-nums}
+#bar b{color:var(--ink)}#status::before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--soft);margin-right:7px}
+#status[data-s=listening]::before,#status[data-s=hearing]::before{background:var(--go)}#status[data-s=speaking]::before{background:#3f7fd1}#status[data-s=thinking]::before{background:#d49a2a}
+#micbar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:8px 20px;border-bottom:1px solid var(--line);font-size:14px;color:var(--soft)}
+#micbar input{padding:0;vertical-align:middle;width:180px;accent-color:var(--go)}#gateBox[hidden]{display:none}
+#meter{position:relative;width:200px;height:12px;border-radius:6px;background:var(--line);overflow:hidden}#meter i{position:absolute;inset:0;width:0;background:var(--soft)}#meter i.on{background:var(--go)}#meter b{position:absolute;top:0;bottom:0;width:2px;background:var(--ink)}
+#hold{touch-action:none;user-select:none}#hold.on{background:var(--go);color:#fff}
+#error{display:none;padding:10px 20px;background:var(--warnbg);color:var(--warn)}
+main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)}
+section{min-height:0;display:flex;flex-direction:column;padding:16px 20px}section+section{border-left:1px solid var(--line);overflow:auto}
+#talk{flex:1;overflow:auto;display:flex;flex-direction:column;gap:10px;padding:2px 2px 12px}
+.b{max-width:82%;padding:9px 13px;border-radius:12px;background:var(--card);border:1px solid var(--line);overflow-wrap:anywhere}
+.b.me{align-self:flex-end;background:var(--me)}.b.live{opacity:.7;font-style:italic}.b small{display:block;color:var(--soft);font-size:12px}
+.b.cut::after{content:" (interrupted)";color:var(--soft);font-size:12px}
+#type{display:flex;gap:8px;padding-top:10px}#type input{flex:1;min-width:0}
+.hint{color:var(--soft)}
+table{width:100%;border-collapse:collapse;font-size:14px;margin-bottom:18px}td{padding:6px 8px 6px 0;border-top:1px solid var(--line);vertical-align:top}td:first-child{width:52%;color:var(--soft)}
+.review{background:var(--warnbg);color:var(--warn);border-radius:8px;padding:10px 14px;margin-bottom:18px;font-size:14px}.review ul{margin:4px 0 0;padding-left:18px}
+.flag{color:var(--warn);display:block;font-size:12px}
+#done{display:none;border:1px solid var(--line);background:var(--card);border-radius:10px;padding:14px;margin-bottom:18px}
+#done button{margin:8px 8px 0 0}
+@media(max-width:800px){body{height:auto}main{display:block}#talk{max-height:55vh}section+section{border-left:0;border-top:1px solid var(--line)}}
+@media print{header,#bar,#micbar,#error,main>section:first-child,#done button{display:none!important}body{height:auto;background:#fff;color:#000}main{display:block}section+section{border:0;overflow:visible}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Tele-MER voice call</h1>
+  <label>Language <select id="lang"><option value="">Detect automatically</option></select></label>
+  <label>Microphone <select id="mode"><option value="open">Always on</option><option value="hold">Hold to talk</option></select></label>
+  <button id="start">Start call</button>
+  <button id="mute" disabled aria-pressed="false">Mute</button>
+  <button id="end" disabled>End call</button>
+</header>
+<div id="bar">
+  <span id="status" role="status">Ready</span>
+  <span>Time <b id="time">0:00</b></span>
+  <span>Last reply delay <b id="delay">-</b></span>
+  <span>Cost <b id="cost">₹0.00</b></span>
+  <span>API calls <b id="calls">0</b></span>
+  <span>Form <b id="prog">-</b></span>
+</div>
+<div id="micbar">
+  <span>Your mic</span><div id="meter" aria-hidden="true"><i></i><b></b></div>
+  <label id="gateBox">Ignore sounds quieter than the line <input id="gate" type="range" min="0" max="100"></label>
+  <button id="hold" hidden>Hold to talk (or hold Space)</button>
+</div>
+<div id="error" role="alert"></div>
+<main>
+  <section>
+    <h2>Conversation</h2>
+    <div id="talk"><p class="hint" id="hint">Press Start call and allow the microphone. Headphones work best. You can speak any of the listed languages and change language during the call.</p></div>
+    <form id="type"><input id="text" placeholder="Or type a reply" aria-label="Type a reply" autocomplete="off" disabled><button disabled>Send</button></form>
+  </section>
+  <section>
+    <div id="done"></div>
+    <h2>Medical form</h2>
+    <div id="form"><p class="hint">Answers appear here as they are saved.</p></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id), RATE = 24000;
+let ws, mic, inCtx, outCtx, node, at = 0, playing = [], endTurn = null, muted = false, began = 0, clock, live, bubbles = {}, over = true;
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+const names = {listening: "Your turn - speak now", hearing: "Hearing you - pause when you are done", thinking: "Got your reply, answering", speaking: "Agent is speaking", ended: "Call ended", starting: "Connecting"};
+const status = s => { $("status").textContent = names[s] || s; $("status").dataset.s = s; };
+const error = t => { $("error").textContent = t || ""; $("error").style.display = t ? "block" : "none"; };
+const scroll = () => { $("talk").scrollTop = $("talk").scrollHeight; };
+
+// A newer version, or a server that came back: the page loads itself again, but never over a call or its report.
+let version;
+setInterval(async () => {
+  try {
+    const v = (await (await fetch("/ready")).json()).version;
+    if (version && v !== version && over && !began && !$("text").value) location.reload();
+    version = version || v;
+  } catch {}
+}, 3000);
+fetch("/ready").then(r => r.json()).then(r => {
+  for (const [k, v] of Object.entries(r.languages)) $("lang").add(new Option(v, k));
+  if (!r.key) error("Add your Sarvam key to " + r.env + " (after SARVAM_API_KEY=), save it, then press Start call.");
+});
+
+const worklet = `registerProcessor("mic", class extends AudioWorkletProcessor {
+  constructor() { super(); this.b = new Int16Array(1600); this.n = 0; }
+  process(i) { const c = i[0][0]; if (c) for (const x of c) { this.b[this.n++] = Math.max(-1, Math.min(1, x)) * 32767;
+    if (this.n === 1600) { this.port.postMessage(this.b.slice().buffer); this.n = 0; } } return true; } });`;
+
+async function start() {
+  error(""); $("start").disabled = $("lang").disabled = true; status("starting");
+  try {
+    mic = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: false, voiceIsolation: true, channelCount: 1}});
+    inCtx = new AudioContext({sampleRate: 16000}); outCtx = new AudioContext({sampleRate: RATE});
+    await outCtx.resume();
+    await inCtx.audioWorklet.addModule(URL.createObjectURL(new Blob([worklet], {type: "text/javascript"})));
+  } catch (e) { error("The microphone could not be opened: " + e.message + ". Allow it in the address bar and use Chrome or Edge."); return reset(); }
+  $("talk").replaceChildren(); $("form").replaceChildren(); $("done").style.display = "none"; bubbles = {}; live = null; over = false; at = 0; muted = false;
+  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/call?language=${$("lang").value}`);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => {
+    node = new AudioWorkletNode(inCtx, "mic");
+    node.port.onmessage = e => sound(e.data);
+    inCtx.createMediaStreamSource(mic).connect(node);
+    $("end").disabled = $("mute").disabled = $("text").disabled = $("type").lastElementChild.disabled = false;
+    began = Date.now(); clock = setInterval(() => { const s = (Date.now() - began) / 1000 | 0; $("time").textContent = (s / 60 | 0) + ":" + String(s % 60).padStart(2, "0"); }, 500);
+  };
+  ws.onmessage = e => typeof e.data === "string" ? on(JSON.parse(e.data)) : play(e.data);
+  ws.onclose = () => { if (!over) error("The connection to the server was lost. What was said is saved in the calls folder."); reset(); };
+}
+// Automatic gain is off: it turns quiet voices across the room up to the level of yours. What is under the line is
+// sent as silence; the bit just before a loud sound is sent too, so that no first letter is lost.
+let openUntil = 0, before = null, held = false, loud = 0;
+const louder = (buf, g) => g === 1 ? buf : Int16Array.from(new Int16Array(buf), x => Math.max(-32768, Math.min(32767, x * g))).buffer;
+function sound(buf) {
+  const pcm = new Int16Array(buf); let sum = 0; for (const x of pcm) sum += x * x;
+  const level = Math.max(0, Math.min(100, (20 * Math.log10(Math.sqrt(sum / pcm.length) / 32768 + 1e-6) + 70) * 100 / 60)), now = performance.now();
+  const hold = $("mode").value === "hold"; if (!hold && level >= +$("gate").value) openUntil = now + 500;
+  const pass = !muted && (hold ? held || now < openUntil : now < openUntil);
+  const bar = $("meter").firstElementChild; bar.style.width = level + "%"; bar.className = pass ? "on" : "";
+  if (ws.readyState !== 1) return;
+  // A quiet microphone is made louder, but only what passed the line: the room stays silent.
+  if (pass && level > 5) loud = Math.max(level, loud * 0.98);
+  const gain = loud ? Math.min(12, Math.max(1, 10 ** ((75 - loud) * 0.6 / 20))) : 1;
+  if (pass && before) ws.send(louder(before, gain));
+  ws.send(pass ? louder(buf, gain) : new ArrayBuffer(buf.byteLength)); before = pass || muted ? null : buf;
+}
+const talk = on => { if (held && !on) openUntil = performance.now() + 200; held = on; $("hold").classList.toggle("on", on); };
+function micMode() { const h = $("mode").value === "hold"; $("hold").hidden = !h; $("gateBox").hidden = $("meter").lastElementChild.hidden = h; talk(false); openUntil = 0; localStorage.mode = $("mode").value; }
+function gateLine() { $("meter").lastElementChild.style.left = $("gate").value + "%"; localStorage.gate = $("gate").value; }
+$("mode").value = localStorage.mode || "open"; $("gate").value = localStorage.gate || 20; micMode(); gateLine();
+$("mode").onchange = micMode; $("gate").oninput = gateLine;
+$("hold").onpointerdown = e => { $("hold").setPointerCapture(e.pointerId); talk(true); }; $("hold").onpointerup = $("hold").onpointercancel = () => talk(false);
+const space = e => e.code === "Space" && $("mode").value === "hold" && !over && !/INPUT|SELECT/.test(e.target.tagName);
+addEventListener("keydown", e => { if (space(e)) { e.preventDefault(); if (!e.repeat) talk(true); } });
+addEventListener("keyup", e => { if (space(e)) { e.preventDefault(); talk(false); } }); addEventListener("blur", () => talk(false));
+function reset() {
+  clearInterval(clock); hush(); over = true;
+  if (mic) mic.getTracks().forEach(t => t.stop());
+  for (const c of [inCtx, outCtx]) if (c && c.state !== "closed") c.close();
+  mic = inCtx = outCtx = null;
+  $("start").disabled = $("lang").disabled = false; $("mute").textContent = "Mute"; $("mute").setAttribute("aria-pressed", "false");
+  $("end").disabled = $("mute").disabled = $("text").disabled = $("type").lastElementChild.disabled = true;
+  if ($("status").dataset.s !== "ended") status("Ready");
+}
+function play(buf) {
+  if (!outCtx || over) return;
+  const pcm = new Int16Array(buf, 0, buf.byteLength >> 1); if (!pcm.length) return;
+  const b = outCtx.createBuffer(1, pcm.length, RATE), d = b.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) d[i] = pcm[i] / 32768;
+  const s = outCtx.createBufferSource(); s.buffer = b; s.connect(outCtx.destination);
+  at = Math.max(at, outCtx.currentTime + 0.03); s.start(at); at += b.duration;
+  playing.push(s); s.onended = () => { playing = playing.filter(x => x !== s); finished(); };
+}
+function finished() { if (endTurn !== null && !playing.length && ws.readyState === 1) { ws.send(JSON.stringify({t: "played", turn: endTurn})); endTurn = null; } }
+function hush() { endTurn = null; for (const s of playing) { s.onended = null; try { s.stop(); } catch {} } playing = []; at = 0; }
+
+function bubble(key, text, me) {
+  let b = bubbles[key];
+  if (!b) { b = bubbles[key] = el("div", "", "b" + (me ? " me" : "")); $("talk").append(b); if (live) $("talk").append(live); }
+  b.textContent = text; scroll(); return b;
+}
+function on(m) {
+  if (m.t === "status") status(m.status);
+  else if (m.t === "error") error(m.text);
+  else if (m.t === "partial") {
+    if (!m.text) { if (live) live.remove(); live = null; }
+    else { if (!live) { live = el("div", "", "b me live"); $("talk").append(live); } live.textContent = m.text; scroll(); }
+  }
+  // Words said in two goes are answered together: the later line holds both.
+  else if (m.t === "said") { const p = bubbles["s" + (m.turn - 1)]; if (p && !bubbles["a" + (m.turn - 1)] && m.text.startsWith(p.textContent)) p.remove(); bubble("s" + m.turn, m.text, true); }
+  else if (m.t === "agent") bubble("a" + m.turn, m.text);
+  else if (m.t === "audio_end") { endTurn = m.turn; finished(); }
+  else if (m.t === "flush") { hush(); const a = [...$("talk").querySelectorAll(".b:not(.me)")].pop(); if (a) a.classList.add("cut"); }
+  else if (m.t === "turn") { money(m); if (m.delay != null) { $("delay").textContent = (m.delay / 1000).toFixed(1) + " s"; const b = bubbles["a" + m.turn]; if (b) b.append(el("small", (m.delay / 1000).toFixed(1) + " s after you stopped")); } }
+  else if (m.t === "form") { money(m); $("prog").textContent = m.done + " of " + m.total; show(m.report, false); }
+  else if (m.t === "ended") finish(m);
+}
+const money = m => { $("cost").textContent = "₹" + m.cost.total.toFixed(2); $("calls").textContent = m.calls.llm + m.calls.tts + m.calls.stt_connections; };
+
+function table(title, rows) {
+  if (!rows.length) return;
+  $("form").append(el("h2", title)); const t = el("table");
+  for (const r of rows) {
+    const tr = el("tr"), a = el("td", r.answer || (r.status === "unanswered" ? "Not answered" : "-"));
+    if (r.needs_review) a.append(el("span", "Check: " + r.needs_review, "flag"));
+    if (r.corrected_from && r.corrected_from.length) a.append(el("span", "Corrected from: " + r.corrected_from.join(", "), "flag"));
+    tr.append(el("td", r.question), a); t.append(tr);
+  }
+  $("form").append(t);
+}
+function show(r, all) {
+  $("form").replaceChildren();
+  const seen = x => all ? x.status !== "skipped" : x.answer || x.status === "unanswered";
+  if (all && r.needs_review.length) {
+    const d = el("div", "", "review"), u = el("ul"); d.append(el("b", "Needs a person to check (" + r.needs_review.length + ")"));
+    for (const x of r.needs_review) u.append(el("li", x)); d.append(u); $("form").append(d);
+  }
+  const label = {name: "Name", date_of_birth: "Date of birth", gender: "Gender", height: "Height", weight: "Weight"};
+  table("Applicant", Object.entries(r.applicant).filter(x => all || x[1]).map(([k, v]) => ({question: label[k], answer: v})));
+  for (const c of r.conditions) table(c.name + (c.withdrawn ? " (taken back)" : ""), all ? c.answers.filter(seen) : c.answers.filter(x => x.status !== "skipped"));
+  table("Screening questions", r.screening.filter(seen)); table("Other information", r.additional.filter(seen));
+  if (r.consent || r.declaration) table("Consent", [{question: "Agreed to proceed", answer: r.consent}, {question: "Final declaration", answer: r.declaration}]);
+  if (!$("form").children.length) $("form").append(el("p", "Answers appear here as they are saved.", "hint"));
+}
+function finish(m) {
+  over = true; const s = m.summary, d = $("done"), L = s.latency_ms.reply_delay; status("ended"); money({cost: s.cost_rupees, calls: s.api_calls});
+  d.replaceChildren(el("h2", "Call " + s.call_number + ": " + m.reason)); d.style.display = "block";
+  const t = el("table"), c = s.cost_rupees, row = (a, b) => { const r = el("tr"); r.append(el("td", a), el("td", b)); t.append(r); };
+  row("Length and turns", Math.floor(s.seconds / 60) + " min " + Math.round(s.seconds % 60) + " s, " + s.turns + " turns");
+  row("Approximate cost, without GST", `₹${c.total.toFixed(2)} (₹${c.per_minute.toFixed(2)} a minute)`);
+  row("Cost by part", `hearing ₹${c.speech_to_text.toFixed(2)}, thinking ₹${c.llm.toFixed(2)}, voice ₹${c.text_to_speech.toFixed(2)}`);
+  row("API calls", `${s.api_calls_total}: LLM ${s.api_calls.llm} (${s.api_calls.llm_repeats} repeated), voice ${s.api_calls.tts}, hearing ${s.api_calls.stt_connections}`);
+  row("Reply delay", L ? `usually ${(L.median / 1000).toFixed(1)} s, longest ${(L.max / 1000).toFixed(1)} s` : "-");
+  row("Errors", String(s.api_calls.errors)); row("Full log", m.folder); d.append(t);
+  const save = el("button", "Download report (JSON)"), print = el("button", "Print or save as PDF");
+  save.onclick = () => { const a = el("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(m.report, null, 2)], {type: "application/json"})); a.download = "tele-mer-report.json"; a.click(); };
+  print.onclick = () => window.print(); d.append(save, print); show(m.report, true);
+}
+$("start").onclick = start;
+$("end").onclick = () => { hush(); $("end").disabled = true; if (ws.readyState === 1) ws.send('{"t":"end"}'); };
+$("mute").onclick = () => { muted = !muted; $("mute").textContent = muted ? "Unmute" : "Mute"; $("mute").setAttribute("aria-pressed", muted); };
+$("type").onsubmit = e => { e.preventDefault(); const t = $("text").value.trim(); if (t && ws.readyState === 1) { ws.send(JSON.stringify({t: "typed", text: t})); $("text").value = ""; } };
+</script>
+</body>
+</html>

@@ -1,0 +1,391 @@
+# Made by read_document.py from the challenge document. '== id' a question or a text to read out;
+# '-- name @ ids' a condition and the questions it belongs to; '> ' a line asked only when it applies.
+
+== A2 Hello! I am calling to conduct your Tele-Medical Examination as part of your health insurance application. I will be asking you a series of questions about your health, medical history, treatments and any existing medical conditions. Please provide accurate and complete information. Please do not conceal any information. Please note that an insurance policy is a legal contract. Do you understand and agree to proceed with the examination?
+== A3 Can you please confirm your full name?
+== A4 Could you confirm your date of birth?
+== A5 What is your gender?
+== A6 What is your current height, in centimetres or feet and inches?
+== A7 What is your current weight, in kilograms?
+== Q1 Do you have any circulatory disorders such as varicose veins, high cholesterol, deep vein thrombosis (DVT), high blood pressure or hypertension, or venous ulcers?
+== Q2 Do you have any glandular or hormonal disorders such as diabetes, thyroid disorders, or other hormonal problems?
+== Q3 Do you have any breathing or respiratory disorders such as asthma, bronchitis, chronic obstructive pulmonary disease (COPD), or recurrent chest infections?
+== Q4 Do you have any ear, nose, throat or eye problems such as hay fever or allergies, tonsillitis, sinusitis, cataracts, eye infections, hearing loss or deafness, or ear infections?
+== Q5 Do you have any stomach, intestine, liver, spleen or gallbladder problems such as peptic ulcers, colitis, indigestion or gastritis, irritable bowel syndrome (IBS), Hepatitis, piles, or hernias?
+== Q6 Have you ever been diagnosed with or treated for any cancer, tumour, growth, cyst or unusual mole?
+== Q7 Do you have any skin problems such as eczema, skin rashes, psoriasis, acne, or other chronic skin conditions?
+== Q8 Do you have any brain or nervous system disorders such as migraines, frequent or chronic headaches, multiple sclerosis, epilepsy or seizures, nerve pain, fits, or any mental health condition?
+== Q9 Do you have any muscle or skeletal problems such as arthritis, cartilage or ligament problems, back or neck problems, sprains, gout, sciatica, or physical disability?
+== Q10 Have you ever had any major accidents, injuries or fractures that required medical treatment?
+== Q11 Do you have any urinary problems such as kidney problems, bladder problems, prostate problems, kidney or urinary stones, urinary tract infections, incontinence, or cystitis?
+== Q12 Do you have any blood disorders such as anaemia, abnormal blood test results, HIV/AIDS, leukaemia, or other blood-related conditions?
+== Q13 Do you have any dental problems such as wisdom tooth problems, dental abscesses, gingivitis, or other dental conditions requiring treatment?
+== Q14 Do you have any allergies of any nature, including food allergies, drug allergies, dust allergies, skin allergies, or seasonal allergies?
+== Q15 Are you currently experiencing any unexplained or undiagnosed symptoms such as chest pain, unusual fatigue, abnormal or sudden weight loss or gain, dizziness, joint pain, changes in bowel habits, shortness of breath, abdominal pain, or rectal bleeding?
+== Q16 Are you or any prospective member proposed to be insured currently taking any medicines, whether prescribed by a doctor or otherwise?
+> What is the name, dosage and frequency of each medicine?
+> What condition is each medicine for?
+== Q17 Has anyone proposed to be insured ever had any of the following: joint replacement surgery, heart conditions, major surgery, hospitalization, or stroke?
+== Q18 {female} Have you ever consulted a gynaecologist or undergone any investigation or treatment for gynaecological conditions such as fibroids, ovarian cysts, breast-related conditions, uterine or cervical conditions, or ovarian diseases?
+Are you currently pregnant?
+== Q19 Have you ever been diagnosed with or treated for any of the following infections: Tuberculosis (TB), Leprosy, COVID-19, Hepatitis A, B, C, D or E, or other significant infectious diseases?
+== Q20 Do you have any history of addiction or abuse involving alcohol, tobacco or smoking, narcotics, recreational drugs, or other addictive substances?
+== Q21 Is there any other information relating to your health that we have not covered through the questions asked so far?
+> Please describe the condition or health-related information in detail.
+
+-- UNIVERSAL @
+When were you first diagnosed with this condition?
+Were you treated as an inpatient (hospitalized) or outpatient (OPD)?
+> If hospitalized, how many days were you hospitalized?
+> If treated as an outpatient, what treatment was given?
+Was any surgery or medical procedure performed? If yes, what was the procedure and when was it performed?
+What medications are you currently taking? Please provide the name, dosage and frequency.
+When was your last doctor consultation? Were any tests or investigations performed?
+What is the current status of the condition: completely resolved, under control with medication, or ongoing?
+Have there been any complications or recurrences?
+
+-- Hypertension @ Q1
+When were you diagnosed?
+What were your blood pressure readings at diagnosis?
+What is your most recent blood pressure reading?
+Are you taking regular medication?
+> If yes: Name, dosage and frequency.
+> If no: Are you managing it through lifestyle and diet, or did your doctor advise stopping medication?
+Have you ever been hospitalized for high blood pressure or a hypertensive crisis?
+> If yes: When and for how many days?
+Have you experienced heart, kidney or eye complications related to blood pressure?
+When was your last consultation?
+Is your blood pressure currently well controlled?
+
+-- High Cholesterol @ Q1
+When were you diagnosed?
+What were your cholesterol and triglyceride levels at diagnosis?
+What are your latest readings?
+Are you taking medication such as statins?
+> If yes: Name and dosage.
+> If no: Are you managing it through diet and exercise?
+When was your last lipid profile test and doctor consultation?
+Have you experienced any associated heart or blood vessel problems?
+
+-- Varicose Veins / Venous Ulcers @ Q1
+When were you diagnosed?
+Which leg is affected: left, right or both?
+Are there any open sores, skin discoloration or venous ulcers?
+Was the treatment surgical or non-surgical?
+> Surgical: Procedure name, date, hospitalization duration and any recurrence.
+> Non-surgical: Are you using compression stockings or medication?
+What is the current status and when was your last consultation?
+
+-- Deep Vein Thrombosis (DVT) @ Q1
+When were you diagnosed, and which limb or site was affected?
+What triggered the condition: surgery, long travel, prolonged bed rest or something else?
+Were you hospitalized? If yes, for how many days?
+Were you prescribed blood thinners?
+> If yes: Name, dosage and whether you are still taking them.
+> If stopped: When did you stop?
+Was any procedure such as an IVC filter or thrombectomy performed?
+Did it lead to pulmonary embolism?
+When was your last consultation, what did your repeat Doppler scan show, and what is the current status?
+
+-- Diabetes @ Q2
+What type of diabetes do you have: Type 1, Type 2 or gestational diabetes?
+When were you diagnosed?
+How are you managing it: diet and exercise, oral tablets or insulin?
+> Oral tablets: Names, dosage and frequency.
+> Insulin: Type, units per day and frequency. Have you experienced severe low-blood-sugar episodes?
+> Diet and exercise: How frequently do you monitor blood sugar?
+What are your latest HbA1c, fasting blood sugar and post-meal blood sugar readings?
+Have you ever been hospitalized for high or low blood sugar?
+> If yes: When and for how many days?
+Have you experienced complications affecting your eyes, kidneys, nerves or feet?
+When was your last consultation?
+
+-- Thyroid Disorder @ Q2
+What is the specific thyroid condition: hypothyroidism, hyperthyroidism, nodule or goitre?
+When were you diagnosed?
+How is it treated: daily medication, surgery or radioactive iodine?
+> Medication: Name and dosage.
+> Surgery: Type, date and hospitalization duration.
+> Radioactive iodine: When was treatment completed?
+When was your last TSH or thyroid profile test? Were the results normal?
+When was your last consultation, and what is the current status?
+
+-- Hormonal Disorders (PCOS/PCOD, Adrenal or Pituitary) @ Q2
+What is the exact hormonal condition?
+When were you diagnosed?
+What symptoms led to the diagnosis?
+Are you taking hormonal medication or birth control pills?
+> If yes: Name, dosage and duration.
+Were any scans or surgeries performed?
+When was your last consultation, and what is the current status?
+
+-- Asthma / Bronchitis / COPD @ Q3
+What is the specific condition, and when were you diagnosed?
+How frequently do you experience attacks or flare-ups: daily, weekly, seasonal or rarely?
+What triggers the condition: dust, cold weather, exercise or something else?
+Are you using an inhaler, nebulizer or oral medication/steroids?
+> If yes: Names and frequency.
+Have you ever been hospitalized or admitted to the ER or ICU due to breathing difficulty?
+> If yes: Date, duration and whether oxygen or ventilator support was required.
+When was your last episode and consultation?
+What is the current status?
+
+-- Chest Infections / Pneumonia / Pleural Effusion @ Q3
+What was the exact diagnosis, and when did it occur?
+Were you treated as an inpatient or outpatient?
+> Inpatient: Hospitalization duration, ICU admission, oxygen or ventilator support, and fluid drainage, if applicable.
+> Outpatient: Medications or antibiotics prescribed and treatment duration.
+Have you experienced repeat chest infections or lung scarring?
+What is the current status?
+
+-- Eye Disorders @ Q4
+What is the specific eye condition, and which eye is affected?
+When were you diagnosed?
+Was any surgery performed, such as cataract extraction or LASIK?
+> If yes: Surgery date and any complications.
+Are you using regular eye drops or medications? If yes, provide the names.
+When was your last consultation, and what is your current vision status?
+
+-- Tonsillitis / Sinusitis / Deviated Nasal Septum @ Q4
+What is the specific condition, and when were you diagnosed?
+Was the treatment surgical or medical?
+> Surgical: Procedure name, date and hospitalization duration.
+> Medical: Tablets or nasal sprays used.
+How frequently do you experience episodes?
+When was your last episode and consultation?
+
+-- Ear Infections / Hearing Loss / Hay Fever @ Q4
+What is the specific condition, and which ear is affected, if applicable?
+When were you diagnosed?
+Was there any eardrum perforation or ear surgery?
+> If yes: Surgery name, date and hospitalization duration.
+Do you use a hearing aid?
+What medications are you taking?
+When was your last consultation, and what is the current status?
+
+-- Peptic Ulcer / Gastritis / GERD / IBS / Colitis @ Q5
+What is the exact diagnosis, and when were you diagnosed?
+Were any investigations such as endoscopy, colonoscopy or biopsy performed?
+> If yes: When and what were the results?
+Have you ever experienced bleeding, vomiting blood or black stools?
+Were you hospitalized? If yes, for how many days?
+What medications are you currently taking?
+When was your last consultation, and what is the current status?
+
+-- Piles / Fissure / Fistula / Hernia @ Q5
+What is the specific condition? For hernia, which site or side is affected?
+When were you diagnosed?
+Was treatment surgical or non-surgical?
+> Surgical: Procedure name, date, hospitalization duration and any recurrence.
+> Non-surgical: Medications or conservative treatment used.
+What is the current status, and when was your last consultation?
+
+-- Appendicitis / Appendectomy @ Q5
+When were you diagnosed or operated on?
+Was the surgery laparoscopic or open?
+How long were you hospitalized?
+Were there any complications, such as a ruptured appendix or infection?
+Do you have any ongoing abdominal pain or complications?
+
+-- Gallbladder Stones / Liver Disease @ Q5
+What is the specific diagnosis, and when were you diagnosed?
+> For gallbladder stones, was treatment surgical or non-surgical?
+> Surgical: Date and hospitalization duration.
+> Non-surgical: Medications and whether the stones are still present.
+> For liver disease: What is the grade of fatty liver or latest LFT/FibroScan result?
+What medications are you taking?
+When was your last consultation, and what is the current status?
+
+-- Cancer / Malignancy @ Q6
+What is the exact type, location and stage or grade of cancer?
+When were you diagnosed?
+What treatments were given: surgery, chemotherapy, radiation, immunotherapy or hormonal treatment?
+> Surgery: Name, date and hospitalization duration.
+> Chemotherapy: Number of cycles, start date and completion date.
+> Radiation: Number of sessions and completion date.
+> Immunotherapy or hormonal treatment: Medication name and duration.
+Was a biopsy performed? What were the results?
+Are you currently in remission? When was your last follow-up scan?
+Has there been any recurrence or spread?
+
+-- Benign Tumour / Cyst / Lipoma / Mole @ Q6
+What is the exact location and size?
+When were you diagnosed?
+Was a biopsy or FNAC performed to confirm that it is benign?
+Was it surgically removed or is it being monitored?
+> Removed: Surgery date and hospitalization duration.
+> Monitored: Date of last scan/check-up and any changes in size or colour.
+What is the current status?
+
+-- Eczema / Psoriasis / Chronic Skin Conditions @ Q7
+What is the exact diagnosis, which body parts are affected, and when were you diagnosed?
+What treatment are you using: oral medication, steroids, biologics or topical creams?
+> Oral medication/steroids/biologics: Name, dosage and frequency.
+> Topical creams: Name of cream or ointment.
+> If psoriasis, do you experience associated joint pain?
+Have you ever been hospitalized for a severe flare-up?
+When was your last consultation, and what is the current status?
+
+-- Migraines / Chronic Headaches @ Q8
+When were you diagnosed, and how frequently do episodes occur?
+Was an MRI or CT scan performed? If yes, what were the results?
+What medications do you take: daily preventive medication or medication only during episodes?
+Have you ever required hospitalization or an ER visit?
+When was your last consultation, and what is the current status?
+
+-- Epilepsy / Fits / Seizures @ Q8
+When were you diagnosed, and what type of seizures do you experience?
+When was your last seizure?
+Are you taking regular anti-epileptic medication?
+> If yes: Name, dosage and any recent dose changes.
+Was an EEG or brain MRI performed? What were the results?
+Have you experienced any hospitalization or injuries during a seizure?
+When was your last consultation?
+
+-- Mental Health Conditions @ Q8
+What is the specific diagnosis, and when were you diagnosed?
+Are you currently consulting a psychiatrist or psychologist? When was your last consultation?
+What medications are currently or previously taken? Provide names and dosages.
+Have you ever been hospitalized for this condition?
+> If yes: Dates and duration.
+Is there any history of self-harm or suicidal thoughts?
+What is the current status: stable on medication, off medication or ongoing?
+
+-- Fractures / Ligament Tears / Accidents @ Q9 Q10
+What was the cause and nature of the accident, and when did it occur?
+Which bone, joint or ligament was affected, and on which side?
+Was treatment surgical or non-surgical?
+> Surgical: Surgery name, date, implants or plates inserted and whether they remain in place, and hospitalization duration.
+> Non-surgical: Was a cast, brace or splint applied, and for how many weeks? Was physiotherapy undertaken?
+Are you currently able to walk normally and perform daily physical activities without pain or limitation?
+Is there any residual stiffness or permanent physical disability?
+
+-- Back / Neck Problems @ Q9 Q10
+What is the exact diagnosis, affected region and date of diagnosis?
+Was an MRI performed? If yes, what did it show?
+Was treatment surgical or non-surgical?
+> Surgical: Procedure name, date and hospitalization duration.
+> Non-surgical: Medication or physiotherapy details.
+Do you experience numbness, tingling or weakness in your arms or legs?
+What is the current status, and when was your last consultation?
+
+-- Arthritis / Gout @ Q9 Q10
+What type of arthritis do you have, and which joints are affected?
+When were you diagnosed?
+What medications are you taking?
+Has any joint replacement surgery been performed or advised?
+> If performed: Joint, side, surgery date and hospitalization duration.
+What is your current mobility status, and when was your last consultation?
+
+-- Kidney Stones @ Q11
+When were you diagnosed, which side was affected, and what was the stone size?
+Was it treated surgically or non-surgically?
+> Surgical: Procedure, hospitalization duration and whether a stent was placed and removed.
+> Non-surgical: Medications and whether the stone passed completely.
+Has a recent ultrasound or CT scan confirmed that the stones have cleared?
+Have there been any recurrent episodes?
+
+-- Kidney Disease / Prostate / UTI @ Q11
+What is the exact diagnosis, and when were you diagnosed?
+> Kidney disease: Latest creatinine/eGFR values and any history of dialysis.
+> Prostate: Latest PSA level and any surgery performed or advised.
+> UTI/cystitis: Frequency of episodes and whether treatment was inpatient or outpatient.
+What medications are being taken, when was the last consultation, and what is the current status?
+
+-- Anaemia / Abnormal Blood Tests @ Q12
+What is the exact diagnosis or type of anaemia, and when were you diagnosed?
+What was your lowest haemoglobin level, and what is the latest reading?
+Did you require any blood transfusion or IV iron infusion?
+What medications or supplements are you taking?
+When was your last consultation, and what is the current status?
+
+-- Food / Drug / Dust / Skin / Seasonal Allergies @ Q14
+What are you allergic to, and since when?
+What symptoms do you experience?
+Have you ever experienced a severe allergic reaction, anaphylaxis, hospitalization or required an EpiPen?
+> If yes: When and for how long were you hospitalized?
+Were any allergy tests performed?
+What medications were taken?
+When was your last allergic episode?
+Is the condition resolved or ongoing?
+
+-- Heart Attack / Coronary Artery Disease @ Q17
+What was the specific heart condition or diagnosis?
+When were you diagnosed?
+What happened at that time?
+How was it treated: stent/angioplasty, bypass surgery or medication only?
+> Stent/angioplasty: Number of blocked arteries, extent of blockage, number of stents and any re-stenting.
+> Bypass surgery: Surgery date, number of grafts and hospitalization duration.
+> Medication only: Treatment details, hospitalization/OPD history and angiography findings.
+When was your last consultation?
+What medications are you taking?
+Have there been any complications?
+
+-- Stroke / TIA / Paralysis @ Q17
+When did the episode occur, and what was the type: ischemic or haemorrhagic?
+How long were you hospitalized?
+Is there any residual weakness, speech difficulty or paralysis?
+What medications are you taking, and when was your last consultation?
+
+-- Fibroid / Ovarian Cyst / Breast Lump / Endometriosis @ Q18
+What is the specific condition, location and size?
+When were you diagnosed?
+Was it surgically removed or managed medically/under observation?
+> Surgical: Procedure name, date and hospitalization duration. Was a biopsy performed, and what were the results?
+> Medical/observation: Current size and any hormonal medication.
+When was your last consultation or scan, and what is the current status?
+
+-- Current or Recent Pregnancy @ Q18
+How many weeks or months pregnant are you, or what is your expected due date?
+Have there been any complications such as gestational diabetes, high blood pressure, preeclampsia, bleeding or thyroid issues?
+For previous deliveries, were they normal or C-section? Were there any complications?
+
+-- Tuberculosis @ Q19
+What was the type and site of TB: pulmonary or extrapulmonary?
+When were you diagnosed, and when was treatment completed?
+How long was the anti-TB medication course?
+Were you hospitalized, or were there any complications or drug-resistant TB?
+What did your last follow-up X-ray or test show, and what is the current status?
+
+-- Fever / COVID-19 / Dengue / Typhoid @ Q19
+What was the exact diagnosis, and when did the episode occur?
+Were you treated as an inpatient or outpatient?
+> Inpatient: Hospitalization duration and any ICU, oxygen or ventilator support.
+> Outpatient: Medications prescribed and treatment duration.
+Did you experience any lingering complications after recovery?
+What is the current status?
+
+-- Hepatitis @ Q19
+What type of hepatitis were you diagnosed with, and when?
+Was it acute and resolved or chronic/ongoing?
+What treatment or antivirals were taken?
+What were your latest viral load or LFT results?
+Was there any hospitalization or liver damage?
+
+-- Tobacco / Smoking @ Q20
+What form of tobacco do you use: cigarettes, bidi or chewing tobacco/gutkha?
+What is the quantity consumed per day, and for how many years?
+Are you still using tobacco or have you stopped?
+> If stopped: When did you quit?
+
+-- Alcohol / Other Substances @ Q20
+What type of alcohol or substance do you consume, in what quantity and how frequently?
+Since when have you been consuming it?
+> If you have stopped, when did you quit?
+Have you ever undergone de-addiction treatment, been hospitalized or experienced liver-related problems?
+
+-- Wisdom Teeth / Abscesses / Gingivitis @ Q13
+What is the specific dental issue, and when did it begin?
+Was any surgery, extraction or root canal performed?
+Is there any ongoing infection, pain or medication?
+What is the current status?
+
+== M1 Are you currently taking any medicines that we have not discussed?
+> Please provide the name, dosage and frequency of each medication.
+== M2 Is there any medical treatment or investigation currently pending?
+== M3 Is there any other health-related information that you would like to disclose?
+== R1 REVIEW: say "Thank you for providing the information. I would now like to confirm the medical details captured during this examination." Then summarise what is on the form: Medical conditions disclosed. Diagnosis dates. Treatment and medication details. Hospitalization and surgery history. Test and investigation details. Current status and complications. Any other relevant medical information. Then ask: Is all the information I have summarized correct? Would you like to correct or add anything?
+== D1 You declare that you have fully understood the questions asked during this examination and have provided complete, true and accurate information to the best of your knowledge. Do you agree with this declaration?
+== END Thank you for taking the time to complete your medical examination. The information provided will be used by the insurance company to process your application. Have a good day.
+# Not in the document: read out when they do not agree, or want to stop.
+== STOP Thank you for your time. We will stop the examination here, and someone from our team will contact you. Have a good day.

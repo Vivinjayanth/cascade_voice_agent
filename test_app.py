@@ -1,0 +1,476 @@
+"""python test_app.py - the form's rules, and whole calls against a pretend Sarvam on this computer (no key, no cost)."""
+import asyncio
+import base64
+import json
+import os
+import re
+import tempfile
+import time
+from pathlib import Path
+
+PAGE = int(os.getenv("TEST_PORT", "8778"))  # and the next one for the pretend Sarvam
+os.environ["SARVAM_URL"] = f"http://127.0.0.1:{PAGE + 1}"
+import aiohttp
+from aiohttp import web
+
+import form
+import server
+
+server.CALLS = Path(tempfile.mkdtemp())
+server.api_key = lambda: "test"
+
+
+# -- the form -------------------------------------------------------------------------------
+def at(qid):
+    """A form filled up to ``qid``, which has just been asked."""
+    s = form.State()
+    for i in s.form:
+        if i.id == qid:
+            break
+        i.status, i.value = ("skipped", "") if i.only_if else ("done", "no" if i.id[0] == "Q" else "yes")
+    s.asked(qid)
+    return s
+
+
+def test_one_kilogram_is_not_saved_and_the_real_weight_is():
+    s = at("A7")
+    assert "not possible" in s.apply({"a": {"A7": "1 kg"}}, "A7")[0] and s.next_id() == "A7"
+    s.asked("A7")
+    assert not s.apply({"a": {"A7": "97 kg"}}, "A7") and s.next_id() == "Q1"
+
+
+def test_the_same_odd_value_twice_is_kept_and_flagged():
+    s = at("A7")
+    s.apply({"a": {"A7": "260 kg"}}, "A7"); s.asked("A7"); s.apply({"a": {"A7": "260 kg"}}, "A7")
+    assert s.item("A7").value == "260 kg" and "unverified" in s.item("A7").flag
+
+
+def test_a_complaint_or_a_request_for_a_person_is_no_answer_but_a_correction_in_it_counts():
+    for act in ("complaint", "human", "repeat", "unclear", "question"):
+        s = at("Q2"); s.item("A7").value = "70 kg"
+        s.apply({"act": act, "a": {"Q2": "no", "A7": "97 kg"}}, "Q2")
+        assert s.next_id() == "Q2" and s.item("A7").value == "97 kg" and s.item("A7").before == ["70 kg"]
+
+
+def test_every_condition_question_is_asked_before_the_list_goes_on():
+    s = at("Q2")
+    s.apply({"a": {"Q2": "yes"}, "new": [{"card": "Diabetes", "name": "diabetes"}, {"card": "Thyroid Disorder", "name": "thyroid"}]}, "Q2")
+    seen = []
+    while s.next_id()[0] == "C":
+        i = s.next_id(); seen.append(i); s.asked(i)
+        s.apply({"a": {i: "told 1"}, "skip": ["C1.5", "C1.6"] if i == "C1.3" else []}, i)
+    assert seen == [f"C1.{n}" for n in range(1, 12) if n not in (5, 6)] + [f"C2.{n}" for n in range(1, 9)] and s.next_id() == "Q3"
+
+
+def test_only_the_branch_that_applies_is_asked():
+    def left(card, line, answer):
+        s = at("Q2"); s.apply({"new": [{"card": card, "name": card}]}, "Q2")
+        s.apply({"a": {f"C1.{line}": answer}}, f"C1.{line}")
+        return [i.text.split(":")[0] for i in s.conditions[0].items if i.only_if and i.status == "open"]
+    assert left("Diabetes", 3, "oral tablets")[0] == "Oral tablets" and "Insulin" not in left("Diabetes", 3, "oral tablets, no insulin")
+    assert left("Diabetes", 3, "tablets and insulin")[:2] == ["Oral tablets", "Insulin"]
+    assert left("Diabetes", 3, "insulin aur goli dono")[:2] == ["Oral tablets", "Insulin"]
+    assert left("Hypertension", 4, "yes")[0] == "If yes" and "If no" not in left("Hypertension", 4, "yes")
+    assert left("Hypertension", 4, "no")[0] == "If no"
+    assert left("Kidney Stones", 2, "non-surgical") == ["Non-surgical"] and left("Kidney Stones", 2, "surgery") == ["Surgical"]
+    assert left("Heart Attack / Coronary Artery Disease", 4, "two stents") == ["Stent/angioplasty"]
+    assert len(left("Kidney Stones", 2, "don't know")) == 2  # not told: nothing is thrown away
+
+
+def test_the_mistakes_of_the_call_of_22_dec():
+    s = at("Q2")
+    s.apply({"a": {"Q2": "yes"}, "new": [{"card": "Diabetes", "name": "diabetes", "told": {"1": "yes"}}]}, "Q2", "I have diabetes.")
+    assert s.next_id() == "C1.1"  # "yes" is no type of diabetes
+    s.apply({"a": {"C1.1": "type 2", "C1.2": "2010"}}, "C1.1"); s.asked("C1.3")
+    s.apply({"a": {"C1.3": "insulin and oral tablet"}, "more": {"C1.3": "which one"}}, "C1.3", "I take insulin and oral tablet.")
+    assert s.next_id() == "C1.4" and s.item("C1.5").status == "open"  # both are asked about
+    s.asked("C1.4"); s.apply({"a": {"C1.4": "Metformin"}, "more": {"C1.4": "dose"}}, "C1.4")
+    s.asked("C1.4"); s.apply({"a": {"C1.4": "500 mg twice a day"}}, "C1.4")
+    assert s.item("C1.4").value == "Metformin; 500 mg twice a day"
+    s = at("Q5")
+    s.apply({"a": {"Q5": "yes"}}, "Q5")
+    for _ in range(3):
+        s.asked("Q5"); s.apply({"act": "unclear"}, "Q5")
+    assert s.item("Q5").status == "unanswered" and "not which" in s.item("Q5").flag
+    s = at("Q6")
+    for _ in range(3):
+        s.not_heard("Q6"); s.apply({"act": "unclear"}, "Q6"); s.asked("Q6")
+    assert s.next_id() == "Q6"  # spoken over is not asked
+
+
+def test_the_mistakes_of_the_second_call():
+    s = at("Q4"); s.apply({"a": {"Q4": "no"}, "lang": "en-IN"}, "Q4", "No, I think you can switch to English.")
+    assert s.next_id() == "Q4"
+    s = at("A3"); s.apply({"a": {"A3": "Test Person 1 2 2001"}}, "A3", "Test Person 1 2 2001.")
+    assert (s.item("A3").value, s.item("A4").value, s.next_id()) == ("Test Person", "2001-02-01", "A5")
+    s = at("A3"); s.apply({"a": {"A3": "Test Person121985"}}, "A3", "Test Person121985"); assert s.item("A3").value == "Test Person"
+    s = at("Q1"); s.item("A4").value = "2001-02-01"
+    s.apply({"a": {"Q1": "yes"}, "new": [{"card": "Hypertension", "name": "BP"}]}, "Q1", "Hypertension.")
+    s.asked("C1.1"); s.apply({"a": {"C1.1": "don't know"}}, "C1.1", "No, I was not talking with you. You can ignore that.")
+    assert s.next_id() == "C1.1"
+    assert s.apply({"a": {"C1.1": "1872"}}, "C1.1", "1872") and s.next_id() == "C1.1"
+    s.apply({"a": {"C1.1": "2015"}}, "C1.1", "2015")
+    assert s.apply({"a": {"C1.2": "27000"}}, "C1.2", "27000") and not s.apply({"a": {"C1.2": "180 by 90"}}, "C1.2", "180 by 90")
+    s.apply({"a": {"C1.3": "140/90", "C1.4": "yes", "C1.5": "Losartan"}}, "C1.3", "140/90 and I take Losartan")
+    assert s.next_id() == "C1.5" and "dosage" in s.item("C1.5").more
+    s.asked("C1.5"); s.apply({"a": {"C1.5": "one tablet daily"}}, "C1.5", "one tablet daily")
+    assert s.item("C1.5").value == "Losartan; one tablet daily" and s.next_id() == "C1.7"
+
+
+def test_branches_of_the_other_cards():
+    def left(card, answers, name=""):
+        s = at("Q2"); s.apply({"new": [{"card": card, "name": name or card}]}, "Q2")
+        for n, v in answers.items():
+            s.apply({"a": {f"C1.{n}": v}}, f"C1.{n}")
+        return [i.id[3:] for i in s.conditions[0].items if i.only_if and i.status == "open"]
+    assert left("Gallbladder Stones / Liver Disease", {1: "gallstones, May 2018", 2: "surgical"}, "gallbladder stones") == ["3"]
+    assert left("Gallbladder Stones / Liver Disease", {1: "fatty liver, 2020"}, "fatty liver") == ["5"]
+    assert left("Kidney Disease / Prostate / UTI", {1: "enlarged prostate, 2019"}, "prostate") == ["3"]
+    assert left("UNIVERSAL", {2: "outpatient"}, "leprosy") == ["4"] and left("UNIVERSAL", {2: "hospitalized"}, "leprosy") == ["3"]
+    assert left("Tobacco / Smoking", {3: "still using"}) == [] and left("Tobacco / Smoking", {3: "stopped"}) == ["4"]
+    s = at("A6"); s.apply({"a": {"A6": "5 feet 4 inches"}}, "A6", "5 feet 4 inches"); assert s.item("A6").value == "163 cm"
+    s = at("Q2"); s.apply({"new": [{"card": "Diabetes", "name": "diabetes"}]}, "Q2"); s.apply({"a": {"C1.1": "type 2", "C1.2": "2017", "C1.3": "tablets"}}, "C1.1")
+    s.apply({"a": {"C1.4": "500 mg twice a day"}}, "C1.4"); assert s.next_id() == "C1.4" and "name" in s.item("C1.4").more
+    s.apply({"a": {"C1.4": "Metformin"}}, "C1.4"); assert s.item("C1.4").value == "500 mg twice a day; Metformin"
+
+
+def test_a_no_to_what_was_not_asked_is_not_kept():
+    s = at("Q5"); s.apply({"a": {"Q5": "no", "Q6": "no", "Q7": "yes", "D1": "yes"}}, "Q5", "no")
+    assert s.next_id() == "Q6" and s.item("D1").status == "open" and s.item("Q7").value == "yes"
+
+
+def test_every_line_can_be_said_in_every_language():
+    import translate
+    for code, lines in server.TRANSLATED.items():
+        assert not [t for t in translate.wanted(code) if not lines.get(t)], code
+    assert {"en-IN", "hi-IN", "kn-IN"} <= set(server.TRANSLATED)
+
+
+def test_the_language_they_ask_for():
+    for said, want in {
+        "ಇಲ್ಲ, ನೀನು English-ಅಲ್ಲೇ question ಕೇಳು, ನಾನು ಕನ್ನಡದಲ್ಲಿ answer ಮಾಡ್ತೀನಿ.": "en-IN",
+        "ಇಲ್ಲ ಇಲ್ಲ, ನೀನು English-ಗೆ switch ಆಗಲಿಲ್ಲ. English-ಅಲ್ಲಿ ಮಾತಾಡು, ನಾನು ಕನ್ನಡದಲ್ಲಿ answer ಮಾಡ್ತೀನಿ.": "en-IN",
+        "Aap English mein pucho, main Hindi mein jawab dunga.": "en-IN", "मुझे English नहीं आती, Hindi में ही बोलो.": "hi-IN",
+        "I do not know English well, please speak in Hindi.": "hi-IN", "Aapko Hindi nahi aata kya?": "", "I have diabetes.": "",
+    }.items():
+        assert form.asked_language(said) == want, said
+
+
+def test_goodbye_is_checked_before_the_call_ends():
+    s = at("Q5")
+    assert s.apply({"act": "stop"}, "Q5", "Bye guys.") and s.next_id() == "Q5"
+    s.apply({"a": {"Q5": "no"}}, "Q5", "No, go on.")
+    assert s.next_id() == "Q5" and not s.ended
+    s.apply({"act": "stop"}, "Q5", "Stop the call."); s.apply({"a": {"Q5": "yes"}}, "Q5", "Yes.")
+    assert s.next_id() == "END"
+    assert server._clean("No, I understand.", True) == "I understand." and server._clean("No problem.", True) == "No problem."
+
+
+def test_words_from_the_room_are_not_an_illness():
+    got = {"act": "answer", "a": {"Q5": "yes"}, "new": [{"card": "UNIVERSAL", "name": "peptic ulcer"}], "lang": "en-IN"}
+    s = at("Q5")
+    assert s.apply(got, "Q5", "Direct-aagi ondu.") and s.next_id() == "Q5" and not s.conditions
+    for said in ("Yes, an ulcer.", "Piles.", "Peptic ulcer", "BP", "I have GERD"):
+        s = at("Q5"); s.apply(got, "Q5", said)
+        assert s.conditions, said
+    s = at("Q5"); s.asked("Q5"); s.apply(got, "Q5", "Crohn's.")
+    assert s.conditions
+
+
+def test_a_must_ask_line_cannot_be_skipped():
+    s = at("Q2")
+    s.apply({"a": {"Q2": "yes"}, "new": [{"card": "Diabetes", "name": "diabetes"}], "skip": ["C1.1", "C1.2"]}, "Q2")
+    assert s.next_id() == "C1.1"
+
+
+def test_yes_without_an_illness_asks_which():
+    s = at("Q1")
+    s.apply({"a": {"Q1": "yes"}}, "Q1")
+    assert s.next_id() == "Q1" and "which" in s.item("Q1").more
+    s.asked("Q1"); s.apply({"new": [{"card": "UNIVERSAL", "name": "Raynaud's"}]}, "Q1")
+    assert s.next_id() == "C1.1" and s.item("Q1").status == "done"
+
+
+def test_half_an_answer_is_asked_for_once_more_then_flagged():
+    s = at("Q2")
+    s.apply({"a": {"Q2": "yes"}, "new": [{"card": "Diabetes", "name": "diabetes"}]}, "Q2")
+    for i in ("C1.1", "C1.2", "C1.3"):
+        s.apply({"a": {i: "x"}}, i)
+    for _ in range(2):
+        s.asked("C1.4"); s.apply({"a": {"C1.4": "Metformin"}, "more": {"C1.4": "the dose"}}, "C1.4")
+        first = s.next_id() if _ == 0 else first
+    assert first == "C1.4" and s.next_id() == "C1.5" and "dose" in s.item("C1.4").flag
+
+
+def test_never_asked_for_ever():
+    s = at("Q5")
+    for _ in range(3):
+        s.apply({"act": "unclear"}, "Q5"); s.asked("Q5")
+    s.apply({"act": "unclear"}, "Q5")
+    assert s.next_id() == "Q6" and any("Q5" not in x and "asked and not answered" in x for x in s.report()["needs_review"])
+
+
+def test_men_are_not_asked_about_pregnancy_and_noconsent_ends_it():
+    s = at("A5"); s.apply({"a": {"A5": "male"}}, "A5"); assert s.item("Q18").status == "skipped"
+    s = at("A5"); s.apply({"a": {"A5": "female"}}, "A5"); assert s.item("Q18").status == "open"
+    s = at("A2"); s.apply({"a": {"A2": "no"}}, "A2"); assert s.next_id() == "END" and s.ended
+
+
+def test_a_value_called_wrong_without_a_new_one_is_asked_again_never_made_up():
+    for made_up in ("72 kg", "70 kg"):
+        s = at("Q3"); s.item("A7").value = "70 kg"
+        s.apply({"act": "correct", "a": {"A7": made_up}}, "Q3", "No, that's not my correct weight.")
+        assert s.next_id() == "A7" and s.item("A7").value == "" and s.item("Q3").status == "open"
+    s = at("Q3"); s.apply({"act": "correct", "a": {"A7": "97 kg"}}, "Q3", "it is 97 kilos"); assert s.item("A7").value == "97 kg"
+
+
+def test_what_is_told_with_a_new_illness_is_not_asked_again():
+    s = at("Q1")
+    s.apply({"a": {"Q1": "yes"}, "new": [{"card": "Hypertension", "name": "BP", "told": {"1": "2015"}}], "note": "takes Thyronorm"}, "Q1")
+    s2 = at("Q1"); s2.apply({"a": {"Q1": "yes"}, "new": [{"card": "Hypertension", "name": "BP", "told": {"1": "2019"}}]}, "Q1", "yes, BP")
+    assert s2.next_id() == "C1.1"  # a year nobody said
+    s3 = at("Q2"); s3.apply({"a": {"Q2": "yes"}, "new": [{"card": "Diabetes", "name": "type 2", "told": {"1": "type 2"}}]}, "Q2", "Yes, type 2 diabetes since 2016.")
+    assert s3.item("C1.2").value == "2016" and s3.next_id() == "C1.3"
+    assert s.next_id() == "C1.2" and s.report()["also_told"] == ["takes Thyronorm"]
+
+
+# -- whole calls ----------------------------------------------------------------------------
+class Fake:
+    """Sarvam, pretended. ``brain`` answers an LLM request: (current question, reply, whole message) -> text."""
+
+    def __init__(self):
+        self.brain, self.requests, self.spoken, self.stt, self.slow = None, [], [], None, 0
+
+    async def llm(self, request):
+        body = await request.json()
+        msg = body["messages"][1]["content"]
+        self.requests.append(msg)
+        cur = re.search(r"You had asked (\S+)", msg); said = re.search(r"The applicant now says: (.*)", msg)
+        # As the real one: this model thinks first unless told not to, and nothing it thinks is an answer.
+        assert body["model"] == "sarvam-105b-conversations" or body.get("reasoning_effort") == "none"
+        out = self.brain(cur and cur[1], said[1] if said else "", msg)
+        r = web.StreamResponse(); await r.prepare(request)
+        try:
+            await self.stream(r, out)
+        except ConnectionError:
+            pass  # she stopped listening
+        return r
+
+    async def stream(self, r, out):
+        for n in range(0, len(out), 7):
+            await r.write(f'data: {json.dumps({"choices": [{"delta": {"content": out[n:n+7]}}]})}\n\n'.encode())
+            await asyncio.sleep(self.slow)
+        await r.write(b'data: {"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":50}}\n\ndata: [DONE]\n\n')
+
+    async def tts(self, request):
+        ws = web.WebSocketResponse(); await ws.prepare(request); text = ""
+        async for m in ws:
+            e = json.loads(m.data)
+            if e["type"] == "text":
+                text += e["data"]["text"] + " "
+                await ws.send_json({"type": "audio", "data": {"audio": base64.b64encode(b"\0" * 480).decode()}})
+            if e["type"] == "flush":
+                self.spoken.append(text.strip()); await ws.send_json({"type": "event", "data": {"event_type": "final"}})
+        return ws
+
+    async def hear(self, request):
+        ws = web.WebSocketResponse(); await ws.prepare(request); self.stt = ws
+        async for _ in ws:
+            pass
+        return ws
+
+
+def obedient(answers, wrong=()):
+    """A model that fills the form from ``answers`` and picks the next line by the form's own order."""
+    left = list(wrong)
+
+    def brain(cur, said, msg):
+        if "Write only the words" in msg:
+            return '{"act":"answer","next":""}\n' * (cur == "Q4") + "Asking no" + (re.findall(r"Ask exactly this now: (\S+)", msg) or ["closing"])[0] + " now, all right?"
+        got = answers.get(cur, {"a": {cur: "no"}})
+        opened = re.findall(r"^([ACDMQR]\w*(?:\.\d+)?) ", msg.split("Still open, in order:\n")[1].split("\n\n")[0], re.M)
+        gone = set(got.get("a", {})) | set(got.get("skip", []))
+        if cur in ("Q16", "Q21", "M1"):
+            gone |= {x for x in opened if x.startswith(cur)}
+        nxt = "C1.1" if got.get("new") else next((x for x in opened if x not in gone), "END")
+        if cur in left:
+            left.remove(cur); nxt = "Q9"
+        return json.dumps({"act": "answer", **got, "next": nxt}) + f"\nAsking no{nxt} now, all right?"
+    return brain
+
+
+async def ring(fake, talk, language=""):
+    """One call from the page's side. ``talk(ws, seen)`` speaks; returns every message seen."""
+    seen = []
+    async with aiohttp.ClientSession() as http, http.ws_connect(
+        f"http://127.0.0.1:{PAGE}/call?language={language}", headers={"Origin": f"http://127.0.0.1:{PAGE}"}) as ws:
+        async def read():
+            async for m in ws:
+                if m.type == aiohttp.WSMsgType.TEXT:
+                    e = json.loads(m.data); seen.append(e)
+                    if e["t"] == "audio_end" and not getattr(fake, "hold", False):
+                        await ws.send_json({"t": "played", "turn": e["turn"]})
+        reading = asyncio.create_task(read())
+        await asyncio.wait_for(talk(ws, seen), 25)
+        await asyncio.wait_for(reading, 10)
+    return seen
+
+
+async def until(ok, secs=8):
+    end = time.monotonic() + secs
+    while not ok():
+        assert time.monotonic() < end, "timed out"
+        await asyncio.sleep(0.005)
+
+
+def count(seen, t, **k):
+    return sum(e["t"] == t and all(e.get(a) == b for a, b in k.items()) for e in seen)
+
+
+ANSWERS = {
+    "A2": {"a": {"A2": "yes"}}, "A3": {"a": {"A3": "Test Person"}}, "A4": {"a": {"A4": "1990-01-02"}}, "A5": {"a": {"A5": "male"}},
+    "A6": {"a": {"A6": "175 cm"}}, "A7": {"a": {"A7": "72 kg"}}, "R1": {"a": {"R1": "yes"}}, "D1": {"a": {"D1": "yes"}},
+    "Q2": {"a": {"Q2": "yes"}, "new": [{"card": "Diabetes", "name": "diabetes"}]},
+    **{f"C1.{n}": {"a": {f"C1.{n}": "told 1"}, "skip": ["C1.5", "C1.6"] if n == 3 else []} for n in range(1, 12)},
+}
+
+
+async def answer_all(ws, seen):
+    n = 1
+    while not count(seen, "ended"):
+        await until(lambda: count(seen, "status", status="listening") >= n or count(seen, "ended"))
+        n += 1
+        if not count(seen, "ended") and not ws.closed:
+            await ws.send_json({"t": "typed", "text": "my reply"})
+
+
+async def call_whole(fake):
+    fake.brain = obedient(ANSWERS, wrong=["Q4", "C1.7"])
+    seen = await ring(fake, answer_all)
+    assert sum(t.startswith("Thank you for taking the time") for t in fake.spoken) == 1  # said once, though they spoke over it
+    end = seen[-1]; assert end["t"] == "ended", seen[-6:]
+    r, s = end["report"], end["summary"]
+    assert r["complete"] and r["applicant"]["weight"] == "72 kg" and not r["needs_review"], r["needs_review"]
+    assert [a["status"] for a in r["conditions"][0]["answers"]].count("done") == 9
+    assert not any("{" in t for t in fake.spoken)  # JSON the model wrote among the words is not read aloud
+    ids = {t: i for i, t, _ in form.FORM} | {t: f"C1.{n}" for n, (t, _) in enumerate(form.CARDS["Diabetes"][1], 1)}
+    ids |= {server.TRANSLATED["en-IN"][t]: i for t, i in ids.items() if t in server.TRANSLATED["en-IN"]}
+    asked = [i for t in fake.spoken for i in [next((v for k, v in ids.items() if t.endswith(k)), None) or (re.findall(r"Asking no(\S+)", t) or [""])[0]] if i and i != "A2" and i != "closing"]
+    want = ["A3", "A4", "A5", "A6", "A7", "Q1", "Q2"] + [f"C1.{n}" for n in (1, 2, 3, 4, 7, 8, 9, 10, 11)]
+    want += [f"Q{n}" for n in range(3, 22) if n != 18] + ["M1", "M2", "M3", "R1", "D1"]
+    assert asked == want, asked  # each once, in order: the wrong turns the model took were never spoken
+    assert fake.spoken[0].startswith("Hello! I am calling") and fake.spoken[-1].startswith("Thank you for taking the time")
+    assert s["api_calls"]["llm_repeats"] <= 4 and s["cost_rupees"]["total"] > 0 and s["latency_ms"]["reply_delay"]["median"] > 0
+    folder = Path(end["folder"])
+    assert {p.name for p in folder.iterdir()} == {"log.jsonl", "summary.json", "report.json"}
+    log = [json.loads(x) for x in (folder / "log.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert sum(x["event"] == "llm" for x in log) == s["api_calls"]["llm"] and all("messages" in x for x in log if x["event"] == "llm")
+    assert (server.CALLS / "calls.csv").exists()
+
+
+async def hear(fake, text, partial=False, lang="en-IN", sure=0.99):
+    if partial:
+        return await fake.stt.send_json({"event": "transcript.partial", "text": text, "language": lang})
+    await fake.stt.send_json({"event": "vad.speech_end"})
+    await fake.stt.send_json({"event": "transcript.final", "text": text, "language": lang, "language_confidence": sure})
+
+
+async def call_spoken(fake):
+    """By voice: words added before she answers are joined; talking over her stops her; the language is followed."""
+    fake.brain = obedient(ANSWERS)
+
+    async def talk(ws, seen):
+        await until(lambda: count(seen, "status", status="listening") and fake.stt)
+        await ws.send_bytes(b"\0" * 3200)
+        fake.slow = 0.05
+        await hear(fake, "yes"); await asyncio.sleep(0.1)
+        await hear(fake, "I agree", partial=True); await hear(fake, "I agree")
+        await until(lambda: count(seen, "said", text="yes I agree"))
+        fake.slow = 0; fake.hold = True
+        await until(lambda: count(seen, "audio_end", turn=3))
+        assert seen[-1]["t"] and count(seen, "form", current="A2")
+        await hear(fake, "America"); await hear(fake, "hmm"); await asyncio.sleep(0.1); assert not count(seen, "flush")
+        await hear(fake, "wait my name", partial=True)
+        await until(lambda: count(seen, "flush"))
+        fake.hold = False
+        await hear(fake, "ನನ್ನ ಹೆಸರು ಪರೀಕ್ಷೆ", lang="kn-IN")
+        await until(lambda: any("Speak Kannada" in r for r in fake.requests))
+        await until(lambda: count(seen, "audio_end", turn=4))
+        await ws.send_json({"t": "end"})
+    seen = await ring(fake, talk)
+    end = seen[-1]
+    assert end["report"]["applicant"]["name"] == "Test Person" and end["summary"]["languages"] == ["en-IN", "kn-IN"]
+    assert end["summary"]["api_calls"]["interruptions"] == 1 and end["summary"]["usage"]["stt_seconds"] == 0.1
+
+
+async def call_noisy(fake):
+    """People talking nearby all the time: she still answers."""
+    fake.brain = obedient(ANSWERS); fake.slow = 0.03
+
+    async def talk(ws, seen):
+        await until(lambda: count(seen, "status", status="listening") and fake.stt)
+        for n in range(8):
+            await hear(fake, "yes" if n == 0 else "you have to go there", partial=True); await hear(fake, "yes" if n == 0 else "you have to go there")
+            await asyncio.sleep(0.1)
+        await until(lambda: count(seen, "audio_end") >= 2); await ws.send_json({"t": "end"})
+    seen = await ring(fake, talk)
+    assert seen[-1]["report"]["consent"] == "yes"
+
+
+async def call_languages(fake):
+    """Hindi in English letters is Hindi; back to English when they speak English."""
+    fake.brain = lambda cur, said, msg: "ठीक है, बताइए?" if "Write only the words" in msg else json.dumps(
+        {"act": "unclear", "next": cur, "lang": "hi-IN" if "Hindi" in said else "en-IN"}) + "\nPlease tell me again?"
+
+    async def talk(ws, seen):
+        await until(lambda: count(seen, "status", status="listening") and fake.stt)
+        await hear(fake, "Aapko Hindi nahi aata kya?"); await until(lambda: count(seen, "audio_end", turn=2))
+        assert "ठीक" in fake.spoken[-1] and "in Hindi, written in Hindi letters" in fake.requests[-1]
+        await until(lambda: seen[-1].get("status") == "listening")
+        await hear(fake, "I don't have it."); await until(lambda: count(seen, "audio_end", turn=3))
+        assert "Speak English." in fake.requests[-1]; await ws.send_json({"t": "end"})
+    seen = await ring(fake, talk)
+    assert seen[-1]["summary"]["languages"] == ["en-IN", "hi-IN"]
+
+
+async def call_broken(fake):
+    """A model that writes nonsense: the question is asked all the same, and the call can go on."""
+    fake.brain = lambda cur, said, msg: "Asking again, all right?" if "Write only the words" in msg else "I think the answer is fine"
+
+    async def talk(ws, seen):
+        await until(lambda: count(seen, "status", status="listening"))
+        await ws.send_json({"t": "typed", "text": "yes"})
+        await until(lambda: count(seen, "audio_end", turn=2)); await ws.send_json({"t": "end"})
+    seen = await ring(fake, talk)
+    assert "Asking again, all right?" in fake.spoken and seen[-1]["report"]["consent"] == ""
+
+
+async def other_site(_):
+    async with aiohttp.ClientSession() as http:
+        try:
+            await http.ws_connect(f"http://127.0.0.1:{PAGE}/call", headers={"Origin": "http://evil.example"})
+            raise AssertionError("another website could start a call")
+        except aiohttp.WSServerHandshakeError as e:
+            assert e.status == 403
+
+
+async def calls():
+    for test in (call_whole, call_spoken, call_noisy, call_languages, call_broken, other_site):
+        fake = Fake()
+        a = web.Application()
+        a.add_routes([web.post("/v2/chat/completions", fake.llm), web.get("/text-to-speech/ws", fake.tts), web.get("/speech-to-text-realtime/ws", fake.hear)])
+        runners = [web.AppRunner(a, shutdown_timeout=0.1), web.AppRunner(server.app(), shutdown_timeout=0.1)]
+        for r, port in zip(runners, (PAGE + 1, PAGE)):
+            await r.setup(); await web.TCPSite(r, "127.0.0.1", port).start()
+        try:
+            await test(fake); print("ok  ", test.__name__)
+        finally:
+            for r in reversed(runners):
+                await r.cleanup()
+
+
+if __name__ == "__main__":
+    for name, f in list(globals().items()):
+        if name.startswith("test_"):
+            f(); print("ok  ", name)
+    asyncio.run(calls())
