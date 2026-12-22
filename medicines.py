@@ -85,10 +85,10 @@ def named(text: str) -> list[str]:
 @lru_cache(256)
 def nearly(text: str) -> tuple[tuple[str, str], ...]:
     """What was heard and is no medicine, with the one it sounds like: ("amlo difeen", "amlodipine")."""
-    words, out = re.findall(r"[a-z]+", text.lower()), []
+    words, out = [w for w in re.findall(r"[a-z]+", text.lower()) if w not in ("and", "for", "the", "with", "my")], []
     for said in words + [" ".join(p) for p in zip(words, words[1:])]:
         joined = said.replace(" ", "")
-        if len(joined) >= 7 and said not in NAMES and not any(w in TABLE for w in said.split()) and (like := difflib.get_close_matches(joined, [n for n in TABLE if n[:4] == joined[:4]], 1, 0.68)):
+        if len(joined) >= 7 and said not in NAMES and not any(w in TABLE for w in said.split()) and (like := difflib.get_close_matches(joined, [n for n in TABLE if n[:4] == joined[:4]], 1, 0.68 if " " in said else 0.8)):
             out.append((said, like[0]))
     return tuple(out)
 

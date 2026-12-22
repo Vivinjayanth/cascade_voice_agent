@@ -312,6 +312,27 @@ def test_the_mistakes_of_the_stress_call():
     s = at("Q3"); s.apply({"a": {"Q3": "ಗೊತ್ತಿಲ್ಲ"}}, "Q3", "..."); assert s.item("Q3").value == "don't know"
 
 
+def test_the_mistakes_of_the_five_minute_call():
+    """22 December, 23:05. The model turned "1 1 2001" into 1991, and then into November."""
+    for said, day in {"1 1 2001.": "2001-01-01", "my date of birth is one one two thousand one": "2001-01-01", "12th March 1988": "1988-03-12", "twenty five twelve nineteen ninety one": "1991-12-25",
+                      "3/4/1990": "1990-04-03", "two thousand one": "", "I was born in 2001": "", "one tablet twice a day": ""}.items():
+        assert form.said_date(said) == day, (said, form.said_date(said))
+    s = at("A4"); s.apply({"a": {"A4": "1991-01-01"}}, "A4", "1 1 2001."); assert s.item("A4").value == "2001-01-01"
+    # Put right later: what no longer fits is asked again.
+    s = bp("1991-01-01"); s.item("A4").status = "done"; when = line(s, "When were you diagnosed"); assert not say(s, when, "1998")
+    readings = line(s, "What were your blood"); s.asked(readings.id)
+    p = s.apply({"act": "correct", "a": {"A4": "1991-01-01"}}, readings.id, "Hey, my date of birth is one one two thousand one.")
+    assert s.item("A4").value == "2001-01-01" and "not born yet" in p[0] and s.next_id() == when.id and not when.value
+    s = bp(); r = line(s, "What is your most recent blood"); assert "cannot be a blood pressure" in say(s, r, "140 by 9")[0]
+    assert not say(s, r, "140 by 90") and r.value == "140 by 90"
+    s = bp(); last = line(s, "When was your last consultation"); s.asked(last.id)
+    assert "not clear" in s.apply({"a": {last.id: "don't know"}, "lang": "en-IN"}, last.id, "Amanthago.")[0] and last.status == "open"
+    s.apply({"a": {last.id: "don't know"}, "lang": "en-IN"}, last.id, "I don't know."); assert last.status == "done"
+    assert not medicines.nearly("Metformin and Glycomet for glycemic, and more") and not form.unfinished("AT.")
+    # Asked about the medicine because of our doubt: the missing dose is still asked for.
+    s = bp(); drug = line(s, "If yes: Name"); say(s, drug, "Metformin"); say(s, drug, "Metformin"); assert drug.more and drug.status == "open"
+
+
 def test_medicines_are_checked_against_the_official_lists():
     names = medicines.common(); assert len(names) == 50 and max(map(len, names)) <= 64 and {"Metformin", "Amlodipine", "Telmisartan", "Cetirizine", "Pantoprazole", "Thyroxine", "Insulin"} <= set(names)
     assert "Diabetes" in medicines.cards("metformin") and "Hypertension" in medicines.cards("amlodipine") and not medicines.telling("paracetamol")

@@ -159,7 +159,7 @@ CORRECTS = re.compile(
 
 
 def unfinished(said: str) -> bool:
-    return bool(TRAILS.search(said))
+    return len(said.split()) > 1 and bool(TRAILS.search(said))
 
 
 YES = re.compile(r"^\W*(?:yes|yeah|yep|sure|please|ok(?:ay)?|haan?|ji|howdu|haudu|हाँ|हां|जी|ಹೌದು)\b", re.I)
@@ -287,6 +287,21 @@ def iso_date(value: str) -> str:
     else:
         return value
     return f"{year}-{int(month):02}-{int(day):02}"
+
+
+def said_date(said: str) -> str:
+    """The date in their own words, "1 1 2001" or "one one two thousand one", as 2001-01-01; "" where there is none.
+    A model reads such a row of numbers as another date now and then, so its version is not used."""
+    def number(m):
+        a, b = _NUMBERS.get(m["tens"].lower(), 0), _NUMBERS.get((m["ones"] or "").lower(), 0)
+        return str(a + b)
+    ones, tens = "|".join(w for w, n in _NUMBERS.items() if 0 < n < 10), "|".join(w for w, n in _NUMBERS.items() if n >= 20)
+    text = re.sub(rf"\b(?P<tens>{tens})[ -](?P<ones>{ones})\b", number, said, flags=re.I)
+    text = re.sub(rf"\b(?:{'|'.join(_NUMBERS)})\b", lambda m: str(_NUMBERS[m[0].lower()]), text, flags=re.I)
+    text = re.sub(r"\b2 thousand(?: and)?(?: (\d\d?))?\b", lambda m: str(2000 + int(m[1] or 0)), text, flags=re.I)
+    text = re.sub(r"\b(19|20) (\d\d)\b(?! \d)", r"\1\2", text)
+    found = iso_date(text)
+    return found if re.fullmatch(r"\d{4}-\d\d-\d\d", found) else ""
 
 
 def lacks(text: str, value: str) -> str:
@@ -487,9 +502,14 @@ class State:
             unknown = re.search(DONT_KNOW, value, re.I)
             if item and iid != current and not item.asks and (iid in ("A2", "R1", "D1") or (iid[0] in "QM" and not _is(value, "yes") and item.text.endswith("?") and not item.only_if)):
                 continue  # a "no" to a question that was not asked yet, or an agreement: it must be asked
+            if iid == "A4" and said_date(said):
+                value = said_date(said)
+            if item and iid == current and unknown and item.tries < 2 and got.get("lang") in (None, "", "en-IN") and is_stray(said, item.text):
+                problems.append(f"{iid}: what they said was not clear (heard: {said[:60]}). Say so and ask again.")
+                continue  # "Amanthago" is not "I don't know"
             if item is None or not value or _says_nothing(item, value) or (iid == current and act in NOT_ANSWERS and not (unknown and act == "unclear")):
                 continue
-            if iid in ("A4", "A6", "A7") and item.status == "done" and (value == item.value or (said and not re.search(r"\d", said))):
+            if iid in ("A4", "A6", "A7") and item.status == "done" and not (iid == "A4" and said_date(said)) and (value == item.value or (said and not re.search(r"\d", said))):
                 # "My weight is wrong", and no new one: a model makes one up. The old one goes, and it is asked again.
                 item.before.append(item.value)
                 item.value, item.status, item.asks = "", "open", 0
@@ -519,6 +539,8 @@ class State:
                 continue
             if item.status == "done" and item.value and item.value != value:
                 item.before.append(item.value)
+                if iid == "A4":
+                    problems += self._times_again(value)
             elif item.more and item.value and unknown:
                 value = f"{item.value}; {item.more}: don't know"  # what they did tell is kept
             elif item.more and item.value:
@@ -542,7 +564,7 @@ class State:
             if item.more and item.status == "done":
                 item.flag = f"still missing: {item.more}"
             if (iid[0] == "C" or iid in ("Q16a", "M1a")) and MEDICINE.search(item.text) and (like := medicines.nearly(value)):
-                item.flag = "; ".join(f'"{a}" may be {b}' for a, b in like) + ": check the name of the medicine"
+                item.flag = "; ".join([item.flag] * bool(item.flag) + [f'"{a}" may be {b}: check the name of the medicine' for a, b in like])
             if item.status == "done" and item.text.startswith("If yes") and not re.match(rf"no\b|{DONT_KNOW[1:]}", value, re.I):
                 # "When was that?" was answered with a date: then it did happen.
                 kin = self.condition_of(iid).items if self.condition_of(iid) else self.form
@@ -598,6 +620,7 @@ class State:
             self._flag(f"{c.name}: {names} is not usually given for this. The applicant was asked about it once.")
             return ""
         item.odd.append(value)
+        item.free += 1  # asked again because of us, not because they did not answer
         return (f"{item.id}: {names} was heard, as a medicine for {c.name}. It may have been misheard, or be for something else. It is NOT saved. "
                 f"Say the name you heard and ask whether that is right, and what they take for {c.name}. Never say what {names} is for.")
 
@@ -721,6 +744,9 @@ class State:
             why = self._odd_time(item.text, value)
         elif "blood pressure reading" in item.text:
             wrong = [x for x in re.findall(r"\d+", value) if int(x) > 300]
+            pair = re.search(r"(\d+)\s*(?:by|over|/|and|upon)\s*(\d+)", value, re.I)
+            if pair and not wrong and not (50 <= int(pair[1]) <= 300 and 30 <= int(pair[2]) <= 200 and int(pair[1]) > int(pair[2])):
+                why = f"{pair[0]} cannot be a blood pressure"
             if wrong:
                 why = f"{wrong[0]} is not a blood pressure; it is two numbers, such as one over another"
         if not why:
@@ -731,6 +757,19 @@ class State:
             item.flag = f"unverified: {why}"
             return ""
         return f"{item.id}: {why} (heard: {value}). It is NOT saved. Say what you heard and ask again."
+
+    def _times_again(self, born: str) -> list[str]:
+        """The date of birth was put right: what was told before it is looked at once more ("diagnosed in 1998", born in 2001)."""
+        out, now, self.item("A4").value = [], self.item("A4").value, born
+        for c in self.conditions:
+            for i in c.items if not c.dropped else []:
+                why = self._odd_time(i.text, i.value) if i.status == "done" else ""
+                if why:
+                    i.before.append(i.value)
+                    i.value, i.status, i.more, i.asks, i.free = "", "open", "", 0, 0
+                    out.append(f"{i.id}: with the new date of birth, {why}. It is empty now. Say that in a few words and ask it again.")
+        self.item("A4").value = now
+        return out
 
     def _odd_time(self, text: str, value: str) -> str:
         """A time that cannot be: before they were born, still to come, or longer than their life."""
