@@ -16,7 +16,7 @@ import form
 import server
 
 TASK = """Translate these lines of a medical examination, spoken by a polite woman examiner on a phone call (she says "I" in the feminine form; the person she speaks to may be a man or a woman, so "you" takes the general respectful form, in Hindi आप ... रहे हैं / थे, never रही हैं / थीं), into {name}, in {name} script.
-Use simple everyday spoken {name} with the respectful "you", as people really talk. Common English medical words people use may stay, written in {name} script.
+Use simple everyday spoken {name} with the respectful "you", as people really talk. Common English medical words people use may stay, but written in {name} script: no English letters except short forms such as MRI, and no English word again in brackets.
 Keep the meaning exactly: every illness, every part of a question, "have you ever", dates and choices. Leave nothing out and add nothing. Keep {{name}} as it is.
 Answer only with a JSON array of {n} strings, in the same order.
 
@@ -45,7 +45,8 @@ async def one(http, name: str, lines: list[str]) -> list[str]:
         text = (await r.json())["choices"][0]["message"]["content"]
     out = json.loads(text[text.index("["): text.rindex("]") + 1])
     script = ("", 32, 126) if name == "English" else next(s for s in server.SCRIPTS if s[0] == next(k for k, v in server.LANGS.items() if v[0] == name) or (name == "Marathi" and s[0] == "hi-IN"))
-    good = lambda src, t: isinstance(t, str) and any(script[1] <= ord(c) <= script[2] for c in t) and ("{name}" in t) == ("{name}" in src) and t.count(",") + 3 >= src.count(",")
+    english = lambda t: name != "English" and re.search(r"(?<![A-Za-z])[a-z]{4,}|\((?=[A-Za-z]*[a-z])[A-Za-z]+\)", t.replace("{name}", ""))  # read aloud twice, or in the wrong accent
+    good = lambda src, t: isinstance(t, str) and not english(t) and any(script[1] <= ord(c) <= script[2] for c in t) and ("{name}" in t) == ("{name}" in src) and t.count(",") + 3 >= src.count(",")
     if len(out) != len(lines) or not all(good(a, b) for a, b in zip(lines, out)):
         raise ValueError("not a full translation")
     return [" ".join(t.split()) for t in out]
