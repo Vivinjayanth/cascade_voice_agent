@@ -530,7 +530,7 @@ class Call:
                 ]
                 continue
             if nxt == self.current == "R1" and head.get("act") != "repeat":
-                problems = problems + ["They have heard the summary: do NOT read it again. Say only what was changed or is unclear, in one short sentence, then ask whether everything else is correct, and nothing else."]
+                problems = [p + " Do not read the summary again, and nothing else." for p in problems if p.startswith("R1:")] or problems + ["They have heard the summary: do NOT read it again. Say only what was changed or is unclear, in one short sentence, then ask whether everything else is correct, and nothing else."]
             return nxt, self.model(said, problems, nxt, turn)
         nxt = self.state.next_id()
         return nxt, None if nxt == "END" else self.model(said, notes, nxt, turn)

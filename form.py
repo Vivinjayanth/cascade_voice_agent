@@ -351,6 +351,16 @@ class State:
         for iid, value in answers.items():
             item, value = self.item(iid), " ".join(str(value if value is not None else "").split())[:400]
             value = OWN_YES.sub("yes", OWN_NO.sub("no", value))
+            if iid == "R1" == current and _is(value, "no") and item:
+                if re.search(r"\b(?:nothing|no (?:changes?|corrections?)|(?:all|everything)(?: is|'s)? (?:correct|right|fine|good|ok))\b", f"{said} {value}", re.I):
+                    value = "yes, nothing to correct"
+                elif len(answers) > 1:
+                    continue  # the correction came with it: the summary stays open until they agree
+                elif item.asks < 2:
+                    problems.append("R1: they say the summary is not right, but not what. Ask what should be corrected or added.")
+                    continue
+                else:
+                    self._flag("The applicant did not accept the summary, and did not say what is wrong.")
             unknown = re.search(DONT_KNOW, value, re.I)
             if item and iid != current and not item.asks and (iid in ("A2", "R1", "D1") or (iid[0] in "QM" and not _is(value, "yes") and item.text.endswith("?") and not item.only_if)):
                 continue  # a "no" to a question that was not asked yet, or an agreement: it must be asked
@@ -427,6 +437,8 @@ class State:
         for k, i in val.items():
             if "currently pregnant" in i.text and _is(i.value, "yes"):
                 self.add_condition(next((c for c in CARDS if "Pregnancy" in c), UNIVERSAL), "Pregnancy", k)
+        if val["D1"].status == "done" and _is(val["D1"].value, "no"):
+            self._flag("The applicant did not agree with the final declaration.")
         if val["A2"].status == "done" and _is(val["A2"].value, "no") and not self.ended:
             self.ended = "The applicant did not agree to go on."
             self._flag(self.ended)

@@ -148,6 +148,13 @@ def test_a_yes_to_the_summary_is_not_lost():
     s = at("Q3"); s.apply({"a": {"Q3": "नहीं, कुछ नहीं"}}, "Q3"); assert s.item("Q3").value.startswith("no,")
 
 
+def test_a_no_to_the_summary_or_the_declaration():
+    s = at("R1"); assert s.apply({"a": {"R1": "no"}, "next": "D1"}, "R1", "No, that is not right.") and s.next_id() == "R1"
+    s.asked("R1"); s.apply({"a": {"A7": "80 kg"}}, "R1", "My weight is 80."); assert s.next_id() == "R1"
+    s = at("R1"); s.apply({"a": {"R1": "no"}}, "R1", "No, nothing to add."); assert s.next_id() == "D1" and not s.flags
+    s = at("D1"); s.apply({"a": {"D1": "no"}}, "D1", "No."); assert s.next_id() == "END" and s.flags
+
+
 def test_every_line_can_be_said_in_every_language():
     import translate
     for code, lines in server.TRANSLATED.items():
