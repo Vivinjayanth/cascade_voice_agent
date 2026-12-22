@@ -324,6 +324,27 @@ def test_medicines_are_checked_against_the_official_lists():
         assert not any("They named" in r for r in s.report()["needs_review"]), told
     s = bp(); drug = line(s, "If yes: Name"); say(s, drug, "Amlo Difeen, 5 mg, once a day"); assert "amlodipine" in drug.flag and "Amlo Difeen" in drug.value
 
+    assert "acetaminophen" in medicines.TABLE["paracetamol"]["also"] and "acetaminophen" not in medicines.TABLE
+    every = [n for n, m in medicines.TABLE.items() for n in [n, *m.get("also", [])]]; assert len(every) == len(set(every))  # one medicine, one entry
+
+
+def test_a_medicine_brings_up_an_illness_nobody_told_of():
+    def takes(what):
+        s = at("M1"); s.apply({"a": {"M1": "yes"}}, "M1", "Yes."); s.asked("M1a"); s.apply({"a": {"M1a": what}}, "M1a", "..."); return s
+    s = takes("Metformin 500 mg twice a day"); q = s.next_id()
+    assert "Metformin. Have you ever been diagnosed with diabetes?" in s.item(q).text and form.is_question(s.item(q).text)
+    s.asked(q); s.apply({"a": {q: "yes"}}, q, "Yes."); assert s.conditions[0].card == "Diabetes" and s.next_id() == "C1.1" and s.item("Q2").before == ["no"]
+    s = takes("Metformin 500 mg twice a day"); s.asked(q); s.apply({"a": {q: "no"}}, q, "No."); assert s.next_id() == "M2" and not s.conditions
+    assert any("They named Metformin" in r for r in s.report()["needs_review"])
+    for plain in ("Paracetamol 500 mg once a day", "Pantoprazole 40 mg daily", "a green tablet, 1 daily"):
+        assert takes(plain).next_id() == "M2", plain
+    s = bp(); s.item("Q2").status = "open"; s.asked("C1.7"); s.apply({"a": {}, "note": "takes Metformin"}, "C1.7", "..."); assert not s.wondered  # Q2 will ask
+    if "glycomet" in medicines.NAMES:  # only where the brand list was built
+        assert "Glycomet" in takes("Glycomet 500 mg twice a day").item(q).text
+        assert medicines.named("Telma H once a day, and Ecosprin 75") == ["telma h", "ecosprin"] and medicines.cards("thyronorm") == medicines.cards("thyroxine")
+        talk = " ".join(form.ENGLISH | form.SHORT_NAMES) + " haan nahi subah shaam raat khana goli dawa roz lena mera sugar bp tablet beligge ratri oota maatre once twice daily after food morning night half one two"
+        assert not medicines.named(talk), medicines.named(talk)
+
 
 def test_every_line_can_be_said_in_every_language():
     import translate

@@ -32,10 +32,17 @@ All these are plain text: read them, and correct them by hand where a native spe
 All 11 languages are prepared. The translations are machine-made: a native speaker should read each file in `languages` before real use.
 
 ## Medicines
-`medicines.json` holds the medicines sold in India and what each treats. `build_medicines.py` made it, once, from official lists (links at its top);
-the app looks medicines up in this file only and never online. A medicine that is never for the illness they named is asked about once, then flagged.
-A name that is close to a known one ("Amlo Difeen") is flagged with the likely name, never changed. It has ingredient names only, no brands yet, and
-a doctor or pharmacist should read it before real use.
+`medicines.json` (681 medicines, each once, with its other names) says what each is for. `build_medicines.py` made it from official lists (links at its top).
+The app looks medicines up on this computer only and never online.
+- A medicine that is never for the illness they named is asked about once, then flagged.
+- A medicine for an illness nobody told of ("Glycomet") brings up one question: "Have you ever been diagnosed with diabetes?" A yes opens its follow-ups.
+- A name close to a known one ("Amlo Difeen") is flagged with the likely name, never changed.
+
+**Brand names are not in this repository**: the official list may be passed on within India only. To have them, download "Common Drug Codes for India
+(Flat Files Package)" from https://www.nrces.in/services/national-releases, unpack it, and run `build_medicines.py` as its first lines say. It makes `brands.json`
+(68,740 brands and 183 more medicines), which git ignores. Without it everything works, for ingredient names only.
+
+A doctor or pharmacist should check the lists before real use. Brand data: Common Drug Codes for India, C-DAC Pune (NRCeS), CC BY 4.0.
 
 This product uses publicly available data from the U.S. National Library of Medicine (NLM), National Institutes of Health, Department of Health and
 Human Services; NLM is not responsible for the product and does not endorse or recommend this or any other product.

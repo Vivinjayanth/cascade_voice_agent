@@ -95,6 +95,13 @@ SYMPTOMS = {i for i in NAMES_CONDITION if not any(i in qs for qs, _ in CARDS.val
 MAY_NAME_ILLNESS = {i for i, t, _ in FORM if re.search(r"condition is each|describe the condition|other health-related", t)}
 
 
+#: What is asked about when a medicine speaks for an illness nobody told of. The first that fits; fits and moods share medicines, so those are left to a person.
+ASK_ABOUT = {
+    "Diabetes": "diabetes", "Thyroid Disorder": "a thyroid problem", "Tuberculosis": "tuberculosis", "Asthma / Bronchitis / COPD": "asthma or another breathing problem",
+    "Hypertension": "high blood pressure", "High Cholesterol": "high cholesterol", "Heart Attack / Coronary Artery Disease": "a heart problem",
+}
+
+
 def _form() -> list[Item]:
     return [Item(*x) for x in FORM]
 
@@ -310,6 +317,7 @@ class State:
         self.notes: list[str] = []  # told, and belongs to no question yet
         self.ended = ""  # why the call stops early
         self.stopping = False  # asked whether they want to stop
+        self.wondered: dict[str, str] = {}  # questions put in because of a medicine: line -> card
         self.unplaced = ""  # an illness they named that is under no condition yet
 
     # -- reading it -------------------------------------------------------------------------
@@ -550,6 +558,8 @@ class State:
         self._follow_on()
         if act in ("answer", "correct") and not fresh and not self.ended:
             self._look_for_illness(current, said)
+        if not self.ended and not self.unplaced:
+            self._wonder_about_medicine(current)
         # Asked often enough: left for a person, never asked for ever.
         cur = self.item(current)
         if cur and cur.status == "open" and (cur.asks >= 6 or (current != "R1" and cur.tries >= MAX_ASKS)):
@@ -580,16 +590,37 @@ class State:
         c = self.condition_of(item.id)
         if not c or not MEDICINE.search(item.text) or c.card not in medicines.CARDS:
             return ""
-        odd = [m for m in medicines.named(value) if medicines.telling(m) and c.card not in medicines.telling(m)]
+        odd = [m for m in medicines.named(value) if medicines.telling(m) and c.card not in medicines.cards(m)]
         if not odd:
             return ""
-        names = " and ".join(m.capitalize() for m in odd)
+        names = " and ".join(m.title() for m in odd)
         if item.odd:
             self._flag(f"{c.name}: {names} is not usually given for this. The applicant was asked about it once.")
             return ""
         item.odd.append(value)
         return (f"{item.id}: {names} was heard, as a medicine for {c.name}. It may have been misheard, or be for something else. It is NOT saved. "
                 f"Say the name you heard and ask whether that is right, and what they take for {c.name}. Never say what {names} is for.")
+
+    def medicines_told(self) -> list[tuple[str, frozenset]]:
+        """Medicines they named that speak for an illness they did not tell of, with the conditions each is for."""
+        cards = {c.card for c in self.conditions if not c.dropped}
+        text = ". ".join([i.value for i in self.all_items() if i.status == "done" and (MEDICINE.search(i.text) or i.id[0] == "M")] + self.notes)
+        return [(m, medicines.telling(m)) for m in medicines.named(text) if medicines.telling(m) and not medicines.telling(m) & cards]
+
+    def _wonder_about_medicine(self, current: str) -> None:
+        """"Glycomet", and no diabetes told: "Have you ever been diagnosed with diabetes?" comes next, once for each illness."""
+        val = {i.id: i for i in self.form}
+        if any(_is(val[p].value, "yes") and val[k].status == "open" for p, kids in AFTER_YES.items() for k in kids):
+            return  # what it is for is about to be told
+        for m, cards in self.medicines_told():
+            card = next((c for c in ASK_ABOUT if c in cards), "")
+            if not card or card in self.wondered.values() or any(val[q].status == "open" for q in CARDS[card][0]):
+                continue  # its own question is still to come
+            new = Item(f"Q{91 + len(self.wondered)}", f"You mentioned {m.title()}. Have you ever been diagnosed with {ASK_ABOUT[card]}?")
+            self.wondered[new.id] = card
+            at = next((n for n, i in enumerate(self.form) if i.status == "open" and i.id[0] != "A" and i.id != current), len(self.form))
+            self.form.insert(at, new)
+            return
 
     def _look_for_illness(self, current: str, said: str = "") -> None:
         """Sets ``unplaced`` where the answer names an illness or symptom that no condition stands for yet."""
@@ -630,6 +661,9 @@ class State:
         for c in self.conditions:
             _branches(c.items, c.name)
         val = {i.id: i for i in self.form}
+        for q, card in self.wondered.items():
+            if val[q].status == "done" and _is(val[q].value, "yes") and not any(c.card == card and not c.dropped for c in self.conditions):
+                self.add_condition(card, re.sub(r"^an? | or another.*", "", ASK_ABOUT[card]), q)
         for parent, kids in AFTER_YES.items():
             if val[parent].status == "done":
                 for k in kids:
@@ -736,11 +770,8 @@ class State:
             for c in self.conditions
         ]
         review = list(self.flags)
-        cards = {c.card for c in self.conditions if not c.dropped}
-        for m in medicines.named(". ".join([i.value for i in self.all_items() if i.status == "done"] + self.notes)):
-            if medicines.telling(m) and not medicines.telling(m) & cards:
-                uses = medicines.TABLE[m]["uses"] or sorted(medicines.telling(m))
-                review.append(f"They named {m.capitalize()}, a medicine for: {', '.join(uses[:3])}. They told of no such illness.")
+        for m, _ in self.medicines_told():
+            review.append(f"They named {m.title()} ({', '.join(medicines.NAMES[m])}), a medicine for: {', '.join(medicines.uses(m)[:3])}. They told of no such illness.")
         for r, where in [(r, "") for r in rows.values()] + [(r, c["name"] + ": ") for c in conditions if not c["withdrawn"] for r in c["answers"]]:
             if r["status"] in ("open", "unanswered") or (r["status"] == "done" and (r["needs_review"] or _is(r["answer"], "(?:don'?t|do not|does not|not) (?:know|remember|sure)"))):
                 review.append(f"{where}{r['question']} - {r['needs_review'] or ('not asked or not finished' if r['status'] == 'open' else r['answer'] or 'not answered')}")
