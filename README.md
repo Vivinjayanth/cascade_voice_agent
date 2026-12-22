@@ -30,3 +30,5 @@ The first run of translate.py also turns lines such as "Surgical: Procedure name
 All these are plain text: read them, and correct them by hand where a native speaker would say it differently.
 
 All 11 languages are prepared. The translations are machine-made: a native speaker should read each file in `languages` before real use.
+
+Stress-test call: `python stress_test.py pdf sheet.pdf` makes the sheet to read from. `python stress_test.py dry <folder>` runs it as text on the real model: it uses your Sarvam credit (about 3 rupees).

@@ -501,6 +501,15 @@ class Call:
                 switched = True
             before = len(self.state.conditions)
             problems = self.state.apply(head, self.current, said)
+            if self.state.unplaced and attempt == 0:
+                # Said, and about to be lost: the reply is read once more, for that only.
+                await stream.aclose()
+                self.log.add("reading", attempt=attempt, reading=head, unplaced=self.state.unplaced)
+                self.log.n["llm_repeats"] += 1
+                turn["repeated"] = "an illness was named and not put down"
+                notes = [f'They named "{self.state.unplaced}", and it is not under Conditions. If THEY have it, put it in "new" with a short English name and what they told of it. If it is someone else\'s, or is there already under another name, leave "new" out.']
+                continue
+            self.state.place(self.current)
             nxt = self.state.next_id()
             self.log.add("reading", attempt=attempt, reading=head, code_next=nxt, problems=problems)
             if nxt == "END":
@@ -820,11 +829,18 @@ RESTART = 3  # the exit code that makes "Start Tele-MER.bat" start it again
 
 async def reload_when_changed() -> None:
     """New code is never left waiting behind an old window: between calls, a changed file restarts the server."""
-    files = [HERE / f for f in ("server.py", "form.py", "prompts.py", "script.txt")] + sorted((HERE / "languages").glob("*.json"))
-    was = [f.stat().st_mtime for f in files]
+    def files():  # listed each time: switching a git branch takes files away and brings others
+        found = [HERE / f for f in ("server.py", "form.py", "prompts.py", "script.txt")] + sorted((HERE / "languages").glob("*.json"))
+        return [(f.name, f.stat().st_mtime) for f in found]
+
+    was = files()
     while True:
         await asyncio.sleep(2)
-        if not LIVE and [f.stat().st_mtime for f in files] != was:
+        try:
+            changed = files() != was
+        except OSError:
+            continue  # being replaced at this moment
+        if not LIVE and changed:
             print("The code has changed: starting again.")
             await asyncio.sleep(1)
             os._exit(RESTART)

@@ -23,7 +23,7 @@ Each turn you get the form and the applicant's reply. Write two things:
 
 THE JSON (leave out what is empty, except "act" and "next")
 {{"act":"answer","a":{{"C1.8":"yes"}},"next":"C1.9","lang":"en-IN"}}
-- act: "answer"; "correct" (they change something said before); "repeat" (say it again); "question" (they ask you something); "unclear" (noise, unrelated, or it contradicts the form and you must ask which is right); "complaint" (about the call or about how you recorded something); "human" (they want a person); "stop" (they want to end the call).
+- act: "answer"; "correct" (they change something said before); "repeat" (say it again); "question" (they ONLY ask you something; an answer with a question in it is "answer"); "unclear" (noise, unrelated, or it contradicts the form and you must ask which is right); "complaint" (about the call or about how you recorded something); "human" (they want a person); "stop" (they want to end the call).
 - a: every form line this reply answers, in short plain English, whichever language they spoke. Yes-or-no questions start with "yes" or "no". Not knowing is an answer: "don't know". Record only what they said in this reply; never guess, and never write a number they did not say. Values are always in English, whatever they speak ("goli" is tablets). "yes" is no answer to what, which, when or how: leave such a line out. If they say a value is wrong but give no new one, do not fill it: act "complaint". Height in cm, weight in kg (convert if needed), date of birth as YYYY-MM-DD, gender as "male", "female" or "other".
 - more: a line you filled whose question has a part they did not tell. Do not use it when they said they do not know.
 - skip: lines marked (if it applies) that do not apply after what they said.
@@ -98,7 +98,7 @@ def user_message(state: form.State, current: str, history, said: str, language: 
     if not speak_only and current[0] != "A":
         out += ["", f"A new condition gets number C{len(state.conditions) + 1}: its first line is C{len(state.conditions) + 1}.1."]
         cards = [c for c, (qs, _) in form.CARDS.items() if current in qs]
-        if cards or current in form.NAMES_CONDITION:
+        if cards or current in form.NAMES_CONDITION | form.MAY_NAME_ILLNESS:
             out += ["Its lines, by card:"] + [_card(c) for c in cards + [form.UNIVERSAL]]
     out += ["", "CALL SO FAR"] + [f"{who}: {text[:400]}" for who, text in history[-8:]]
     if cur:
