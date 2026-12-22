@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
+import medicines
+
 MAX_ASKS = 3
 #: What the caller did, when it was not answering: nothing they said is kept for the question on the table.
 DONT_KNOW = r"^(?:don'?t|do not|does not|not) (?:know|remember|recall|sure)"
@@ -31,8 +33,13 @@ class Item:
     flag: str = ""  # why a person should look at it
     asks: int = 0
     cut: int = 0  # times they spoke over it: not heard to the end, so not counted as asked
+    free: int = 0  # times they asked back or complained instead of answering: not a failed try
     before: list[str] = field(default_factory=list)  # answers the caller has since corrected
     odd: list[str] = field(default_factory=list)  # values nobody could have
+
+    @property
+    def tries(self) -> int:
+        return self.asks - self.free
 
 
 @dataclass
@@ -131,6 +138,23 @@ def asked_language(said: str) -> str:
     return ""
 
 
+#: The lines that ask for a medicine: "If yes: Name, dosage and frequency." is one.
+MEDICINE = re.compile(r"medicat|medicine|dosage", re.I)
+#: A sentence that stops here goes on: "Metformin for my", "140 by". (Never "Yes, it is" or "No, I didn't".)
+TRAILS = re.compile(
+    r"(?:\b(?:and|or|but|because|my|the|a|by|around|about|for|from|with|at|in|of|to|since|then|also|it's|name is|the (?:first|second|third)|and i (?:didn't|don't|was|am|have|had)|"
+    r"aur|lekin|kyunki|mujhe|mera|meri|mattu|aadre|nanna|nanage)|और|लेकिन|क्योंकि|मुझे|मेरा|मेरी|ಮತ್ತು|ಆದರೆ|ನನ್ನ|ನನಗೆ|மற்றும்|மேலும்|మరియు|కానీ|আর|কিন্তু|અને|ਅਤੇ|आणि)[\s.,…-]*$", re.I)
+#: "That is not what I said": about something that is on the form already.
+CORRECTS = re.compile(
+    r"\bi (?:already )?(?:said|told|meant|mean)\b|\b(?:that's|that is|it's|this is) (?:wrong|not (?:right|correct|what))\b|\bi (?:didn't|did not|never) sa(?:y|id)\b|"
+    r"\byou (?:wrote|noted|heard|recorded|got|took)\b|\bwrong\b|\bgalat\b|\bmaine (?:bola|kaha)\b|\b(?:andiddu|heliddu|tappu)\b|"
+    r"गलत|मैंने (?:कहा|बोला)|मेरा मतलब|ಅಂದಿದ್ದು|ಹೇಳಿದ್ದು|ಹೇಳ್ದೆ|ತಪ್ಪು|தவறு|తప్పు|ভুল|ખોટું|ਗਲਤ|चूक", re.I)
+
+
+def unfinished(said: str) -> bool:
+    return bool(TRAILS.search(said))
+
+
 YES = re.compile(r"^\W*(?:yes|yeah|yep|sure|please|ok(?:ay)?|haan?|ji|howdu|haudu|हाँ|हां|जी|ಹೌದು)\b", re.I)
 DATE = re.compile(r"\b(\d{1,2})[\s/.-]+(\d{1,2})[\s/.-]+((?:19|20)\d\d)\b")
 
@@ -216,6 +240,21 @@ def _is(value: str, word: str) -> bool:
 #: The model now and then keeps a yes or no in the caller's own language; the rules and the report need it in English.
 OWN_NO = re.compile(r"^(?:ಇಲ್ಲ|नहीं|नही|नाही|இல்லை|లేదు|ഇല്ല|না|ના|ਨਹੀਂ|ନା)(?=[\s,.।!]|$)")
 OWN_YES = re.compile(r"^(?:ಹೌದು|हाँ|हां|जी हाँ|जी हां|होय|हो|ஆம்|ஆமாம்|అవును|അതെ|হ্যাঁ|હા|ਹਾਂ|ହଁ)(?=[\s,.।!]|$)")
+
+#: "Not taking any", "nothing like that": the no comes last in these languages.
+NO_AT_END = re.compile(r"(?:ಿಲ್ಲ|ಇಲ್ಲ|नहीं(?:\s\S+){0,2}|नाही|இல்லை|வில்லை|లేదు|ഇല്ല|ില്ല|(?<!\S)না|નથી|ਨਹੀਂ(?:\s\S+){0,2}|ନାହିଁ)[\s.।!]*$")
+OWN_DONT_KNOW = re.compile(r"ಗೊತ್ತಿಲ್ಲ|ನೆನಪಿಲ್ಲ|(?:पता|याद|मालूम) नहीं|माह[िी]त नाही|आठवत नाही|தெரிய|ஞாபகம் இல்லை|తెలియ|గుర్తు లేదు|അറിയില്ല|ഓർമ്മയില്ല|জানি না|মনে নেই|ખબર નથી|યાદ નથી|(?:ਪਤਾ|ਯਾਦ) ਨਹੀਂ|ଜାଣି ନାହିଁ")
+#: Words of the body or of illness, for the question about symptoms.
+FEELING = re.compile(r"pain|ache|tired|fatigue|weak|weight|dizz|giddi|bowel|breath|bleed|blood|cough|fever|vomit|nausea|swell|numb|palpit|burn|itch|sleep|appetite|loose|constipat|lump|vision", re.I)
+#: Too common to tell one illness from another.
+VAGUE = set("high low blood level levels pain problem problems disease disorder disorders condition conditions chronic severe chest heart back neck skin kidney liver food drug breast "
+            "infection infections recent current other tests abnormal benign mental health stones ongoing tablet tablets medicine".split())
+
+
+def _illness_words(text: str) -> set[str]:
+    """What tells an illness from others: "blood sugar" is diabetes, and has nothing to do with blood pressure."""
+    text = re.sub(r"\bsugar\b", "diabetes", re.sub(r"\bblood pressure\b|\bb\.?p\b", "hypertension", text.lower()))
+    return {w[:5] for w in re.findall(r"[a-z]{4,}", text) if w not in VAGUE}
 
 
 _NUMBERS = {w: n for n, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split())}
@@ -322,6 +361,11 @@ class State:
         for c in self.conditions:
             if not c.dropped and (c.name.lower() == name.lower() or (card != UNIVERSAL and c.card == card and "/" not in card)):
                 return None  # already being asked about
+        # "Diabetes" put on the card for hormones: the card that has its name is the right one.
+        words = _illness_words(name)
+        own = [c for c in CARDS if words & _illness_words(c)]
+        if len(own) == 1 and card not in own:
+            return self.add_condition(own[0], name, question)
         cid = f"C{len(self.conditions) + 1}"
         items = [Item(f"{cid}.{n}", t, o) for n, (t, o) in enumerate(CARDS[card][1], 1)]
         self.conditions.append(Condition(cid, name, card, question, items))
@@ -359,6 +403,8 @@ class State:
         if act == "answer" and current[:1] == "Q" and asking and asking.asks < 2 and got.get("lang") in (None, "", "en-IN") and is_stray(said, asking.text):
             # Once only: said again after a second asking, it is taken for the name of an illness we do not know.
             return ["Their words were not clear and may not have been meant for you. Say so in a few words and ask the same question again."]
+        if act in ("repeat", "question", "complaint") and asking and asking.free < MAX_ASKS:
+            asking.free += 1
         if act == "human":
             self._flag("The applicant asked to speak with a person.")
         if act == "stop" and not waiting:
@@ -409,6 +455,17 @@ class State:
         for iid, value in answers.items():
             item, value = self.item(iid), " ".join(str(value if value is not None else "").split())[:400]
             value = OWN_YES.sub("yes", OWN_NO.sub("no", value))
+            if OWN_DONT_KNOW.search(value):
+                value = "don't know"
+            elif NO_AT_END.search(value) and not re.match(r"(?:yes|no)\b", value) and not re.search(r"\d", value):
+                value = f"no, {value}"
+            if iid == current and iid in NAMES_CONDITION and act == "answer" and value and not re.match(rf"(?:yes|no|not|none|nothing|never|nil|true|false)\b|{DONT_KNOW[1:]}", value, re.I):
+                if re.match(r"(?:i )?(?:don'?t|do not) (?:think|have)\b", value, re.I):
+                    value = f"no, {value}"
+                elif iid not in SYMPTOMS or FEELING.search(value):
+                    value = f"yes, {value}"  # "A bike fall in 2019"
+                else:
+                    continue  # no symptom in it: about something else, and the question is still to be answered
             if iid == "R1" == current and _is(value, "no") and item:
                 if re.search(r"\b(?:nothing|no (?:changes?|corrections?)|(?:all|everything)(?: is|'s)? (?:correct|right|fine|good|ok))\b", f"{said} {value}", re.I):
                     value = "yes, nothing to correct"
@@ -448,7 +505,7 @@ class State:
             missing = lacks(item.text, value) if iid[0] == "C" else ""
             if missing and iid != current and not item.asks and "how much" in missing:
                 continue  # filled from words that do not tell it: it is asked
-            problem = self._check(item, value)
+            problem = self._check(item, value) or self._wrong_medicine(item, value)
             if problem:
                 problems.append(problem)
                 continue
@@ -462,18 +519,28 @@ class State:
                 if len(old & new) < len(old) / 2:
                     value = f"{item.value}; {value}"
             first = not item.more
+            if _is(value, "no") and "dosage" in item.text:
+                more.pop(iid, None)  # no medicine has no dose
             item.value, item.more = value, "" if unknown or not HAS_PARTS.match(iid) or CHOICE.match(item.text) or not re.search(r",|/| and |\?.+\?|:", item.text) else str(more.get(iid) or "")[:100]
-            if first and not item.more and not unknown and "dosage" in item.text and not re.search(r"\d", value) and not re.match(r"(?:no|yes|none|nothing)\b", value, re.I):
+            if first and not item.more and not unknown and "dosage" in item.text and not re.search(r"\d", value) and not re.match(r"(?:no|not|yes|none|nothing)\b", value, re.I):
                 item.more = "dosage and how often"
             if first and not item.more and not unknown and re.search(r"\bnames?\b", item.text, re.I) and "dosage" in item.text and value.isascii() and re.search(r"\d", value) and not re.search(r"[a-z]{3,}", DOSE_WORDS.sub(" ", value), re.I):
                 item.more = "the name of the medicine"
             if not item.more and not unknown and iid[0] == "C":
                 item.more = lacks(item.text, value)
-            item.status = "open" if item.more and item.asks < MAX_ASKS - 1 else "done"
+            item.status = "open" if item.more and item.tries < MAX_ASKS - 1 else "done"
             if iid[0] == "Q" and item.odd and _is(value, "no"):
                 item.flag = "said no again, against what they told earlier"
             if item.more and item.status == "done":
                 item.flag = f"still missing: {item.more}"
+            if (iid[0] == "C" or iid in ("Q16a", "M1a")) and MEDICINE.search(item.text) and (like := medicines.nearly(value)):
+                item.flag = "; ".join(f'"{a}" may be {b}' for a, b in like) + ": check the name of the medicine"
+            if item.status == "done" and item.text.startswith("If yes") and not re.match(rf"no\b|{DONT_KNOW[1:]}", value, re.I):
+                # "When was that?" was answered with a date: then it did happen.
+                kin = self.condition_of(iid).items if self.condition_of(iid) else self.form
+                parent = next((i for i in reversed(kin[:kin.index(item)]) if not i.only_if), None)
+                if parent and parent.status in ("open", "unanswered"):
+                    parent.value, parent.status, parent.more, parent.flag = "yes", "done", "", ""
             if said and iid != "A4" and re.search(r"\b(?:19|20)\d\d\b", value) and not re.search(r"\d", said):
                 item.flag = f"check the year: they said \"{said[:80]}\""
         for iid in _list(got.get("skip")):
@@ -481,11 +548,11 @@ class State:
             if item and item.only_if and item.status == "open":
                 item.status = "skipped"
         self._follow_on()
-        if act == "answer" and not fresh and not self.ended:
-            self._look_for_illness(current)
+        if act in ("answer", "correct") and not fresh and not self.ended:
+            self._look_for_illness(current, said)
         # Asked often enough: left for a person, never asked for ever.
         cur = self.item(current)
-        if cur and cur.status == "open" and cur.asks >= (6 if current == "R1" or act in ("repeat", "question") else MAX_ASKS):
+        if cur and cur.status == "open" and (cur.asks >= 6 or (current != "R1" and cur.tries >= MAX_ASKS)):
             if current in NAMES_CONDITION and cur.more:
                 cur.status, cur.flag = "unanswered", "may have said yes, but not which condition"
             else:
@@ -508,8 +575,32 @@ class State:
                     return f"a medicine for {c.name} ({i.value[:60]})"
         return ""
 
-    def _look_for_illness(self, current: str) -> None:
+    def _wrong_medicine(self, item: Item, value: str) -> str:
+        """A medicine that is never for this illness, by the official lists: misheard, or for another one. Asked about once."""
+        c = self.condition_of(item.id)
+        if not c or not MEDICINE.search(item.text) or c.card not in medicines.CARDS:
+            return ""
+        odd = [m for m in medicines.named(value) if medicines.telling(m) and c.card not in medicines.telling(m)]
+        if not odd:
+            return ""
+        names = " and ".join(m.capitalize() for m in odd)
+        if item.odd:
+            self._flag(f"{c.name}: {names} is not usually given for this. The applicant was asked about it once.")
+            return ""
+        item.odd.append(value)
+        return (f"{item.id}: {names} was heard, as a medicine for {c.name}. It may have been misheard, or be for something else. It is NOT saved. "
+                f"Say the name you heard and ask whether that is right, and what they take for {c.name}. Never say what {names} is for.")
+
+    def _look_for_illness(self, current: str, said: str = "") -> None:
         """Sets ``unplaced`` where the answer names an illness or symptom that no condition stands for yet."""
+        known = set().union(*(_illness_words(f"{c.name} {c.card}") for c in self.conditions if not c.dropped))
+        if current[0] in "CM" and (medicines.named(said) or re.search(r"\b(?:tablets?|medicines?|medication|pills?|goli|mg)\b", said, re.I)):
+            # "Metformin is for my sugar", whatever had been asked.
+            named = [n for n in re.findall(r"\bfor (?:my |the )?([a-z ]{2,40}?)(?= tablets?\b| medicines?\b| i\b| and\b|[,;.]|$)", said.lower())
+                     if _illness_words(n) and not _illness_words(n) & known and not re.search(rf"\b(?:{_N}|last|past|now|long|while|years?|months?|weeks?|days?|wife|husband|mother|father|son|daughter|it|that|this|them)\b", n)]
+            if named:
+                self.unplaced = "; ".join(named)
+                return
         item = self.item(current)
         value = re.sub(r"^yes\W*", "", item.value, flags=re.I) if item else ""
         if not value or _is(item.value, "no") or re.search(DONT_KNOW, value, re.I):
@@ -517,9 +608,10 @@ class State:
         if current in SYMPTOMS:
             named = [] if any(c.question == current and not c.dropped for c in self.conditions) else [value]
         elif current in MAY_NAME_ILLNESS:
-            known = " ".join(f"{c.name} {c.card}" for c in self.conditions if not c.dropped).lower()
             named = re.findall(r"\bfor (?:my |the |his |her )?([^,;.]+?)(?=[,;.]| and |$)", value) if "each medicine" in item.text else [value]
-            named = [n for n in named if not any(w[:5] in known for w in re.findall(r"[a-z]{4,}", n.lower()))]
+            named = [n for n in named if _illness_words(n) and not _illness_words(n) & known]
+        elif current in NAMES_CONDITION and _is(item.value, "yes") and re.search(r"[a-z]{4,}", value, re.I):
+            named = [] if _illness_words(value) & known or any(c.question == current or current in CARDS[c.card][0] for c in self.conditions if not c.dropped) else [value]
         else:
             return
         self.unplaced = "; ".join(named)
@@ -529,7 +621,7 @@ class State:
         if self.unplaced and current in SYMPTOMS:
             self.add_condition(UNIVERSAL, self.unplaced, current)
             self._follow_on()
-        elif self.unplaced:
+        elif self.unplaced and current not in NAMES_CONDITION:  # there the form asks which condition it is
             self._flag(f"They said \"{self.unplaced}\": check whether questions about it are still to be asked.")
         self.unplaced = ""
 
@@ -644,6 +736,11 @@ class State:
             for c in self.conditions
         ]
         review = list(self.flags)
+        cards = {c.card for c in self.conditions if not c.dropped}
+        for m in medicines.named(". ".join([i.value for i in self.all_items() if i.status == "done"] + self.notes)):
+            if medicines.telling(m) and not medicines.telling(m) & cards:
+                uses = medicines.TABLE[m]["uses"] or sorted(medicines.telling(m))
+                review.append(f"They named {m.capitalize()}, a medicine for: {', '.join(uses[:3])}. They told of no such illness.")
         for r, where in [(r, "") for r in rows.values()] + [(r, c["name"] + ": ") for c in conditions if not c["withdrawn"] for r in c["answers"]]:
             if r["status"] in ("open", "unanswered") or (r["status"] == "done" and (r["needs_review"] or _is(r["answer"], "(?:don'?t|do not|does not|not) (?:know|remember|sure)"))):
                 review.append(f"{where}{r['question']} - {r['needs_review'] or ('not asked or not finished' if r['status'] == 'open' else r['answer'] or 'not answered')}")

@@ -20,6 +20,7 @@ import aiohttp
 from aiohttp import web
 
 import form
+import medicines
 from prompts import SPEAK, SYSTEM, user_message
 
 HERE = Path(__file__).parent
@@ -58,6 +59,8 @@ TRANSLATED = {f.stem: json.loads(f.read_text(encoding="utf-8")) for f in (HERE /
 VOICE_AT = 0.5
 #: A reply is held back for more words this often, then given: people talking nearby must not keep her silent.
 MAX_HOLDS = 2
+#: Waited after a sentence that is not finished ("Metformin for my"), on top of the pause.
+MORE_SECS = 1.5
 
 
 def api_key() -> str:
@@ -169,6 +172,8 @@ class Call:
         self.closing = False  # nor over the last words
         self.said = ""  # what the reply being made answers
         self.snapshot = None
+        self.last = ""  # the line asked before this one: what a "that is wrong" is mostly about
+        self.hints = True  # the names of medicines, for speech to text
         self.speech_end = self.quiet_since = self.spoke_at = time.monotonic()
         self.pause = PAUSE_MS
         self.silences = self.turn_no = self.holds = 0
@@ -208,6 +213,8 @@ class Call:
                 "language_code": self.lang.replace("od-", "or-") if self.fixed else "auto", "model": "saaras:v4", "stream_type": "fast",
                 "mode": "codemix", "encoding": "linear16", "sample_rate": 16000, "threshold": VOICE_AT, "min_speech_duration_ms": 300, "silence_duration_ms": self.pause,
             }
+            if self.hints:
+                q["keyterms"] = json.dumps(medicines.common())
             try:
                 async with self.http.ws_connect(
                     f"{API.replace('http', 'ws', 1)}/speech-to-text-realtime/ws?{urlencode(q)}", headers={"api-subscription-key": self.key},
@@ -219,6 +226,10 @@ class Call:
                             continue
                         e = json.loads(m.data)
                         failures = 0 if e.get("event") != "error" else failures
+                        if e.get("event") == "error" and self.hints and "keyterm" in str(e).lower():
+                            self.hints = False  # connects again without them
+                            self.log.add("stt.keyterms_refused", raw=e)
+                            break
                         if e.get("event") == "error" and e.get("is_fatal"):
                             bad_key = e.get("code") == "invalid_subscription_key"
                             await self.fail("Sarvam did not accept the API key. Check it in the .env file." if bad_key else f"Speech to text: {e.get('message')}", end=bad_key, raw=e)
@@ -229,6 +240,7 @@ class Call:
                     await self.fail("Sarvam credits are finished." if exc.status == 402 else "Sarvam did not accept the API key. Check it in the .env file.", end=True, status=exc.status)
                     return
                 self.log.add("stt.refused", status=exc.status)
+                self.hints = self.hints and exc.status not in (400, 422)  # perhaps for the list of names: again without
             except (aiohttp.ClientError, OSError) as exc:
                 self.log.add("stt.dropped", error=type(exc).__name__)
             self.stt = None
@@ -304,7 +316,7 @@ class Call:
                 return
             await self.interrupt()
         elif self.task and not self.task.done():
-            if self.holds >= MAX_HOLDS and not self.audio_started:
+            if self.holds >= MAX_HOLDS and self.snapshot and not self.audio_started:
                 self.log.add("said_while_answering", text=text)
                 return
             if self.audio_started:
@@ -314,7 +326,13 @@ class Call:
         self.follow_language(lang, sure, text)
         self.quiet_since, self.silences = time.monotonic(), 0
         self.said = f"{self.said} {text}".strip()
-        self.task = asyncio.create_task(self.guarded(self.reply(self.said)))
+        self.task = asyncio.create_task(self.guarded(self.reply_when_done(self.said)))
+
+    async def reply_when_done(self, said: str) -> None:
+        if form.unfinished(said):
+            self.log.add("waiting_for_the_rest", said=said)
+            await asyncio.sleep(MORE_SECS)
+        await self.reply(said)
 
     async def stop_reply(self) -> None:
         task, self.task = self.task, None
@@ -325,9 +343,9 @@ class Call:
     async def take_back(self) -> None:
         """Undo a reply nobody has heard; its words (self.said) are joined to what comes next."""
         said = self.said
-        self.holds += 1
         await self.stop_reply()
         if self.snapshot:
+            self.holds += 1
             self.state, self.current, self.history = self.snapshot
             self.snapshot = None
         self.said = said
@@ -429,6 +447,13 @@ class Call:
         else:
             await self.tell("said", text=said, turn=self.turn_no)
             nxt, stream = await self.decide(said, turn)
+            if nxt == self.current == "D1" and turn.get("act") in ("question", "repeat"):
+                if stream is not None:
+                    await stream.aclose()
+                stream, silent = self.model(said, [
+                    f"They have heard the declaration and want it explained. In two short, simple sentences: they are saying that they understood the questions, and that what they told is complete and true as far as they know. "
+                    f"Change nothing in that meaning, then ask whether they agree. Its text: {form.TEXTS['D1']}"], "D1", turn), False
+                turn["explained"] = True
         if not silent:
             self.history.append(("Applicant", said))
         await self.show_form()
@@ -436,7 +461,7 @@ class Call:
         if nxt == "END":
             self.closing = True
             stream = self.fixed_words("STOP" if self.state.ended else "END", said, turn)
-        elif nxt == "D1" and not silent:
+        elif nxt == "D1" and not silent and not turn.get("explained"):
             # The declaration is read out word for word, never the model's version of it.
             if stream is not None:
                 await stream.aclose()
@@ -479,6 +504,10 @@ class Call:
     async def decide(self, said: str, turn: dict):
         """Reads the reply and settles the next question. Returns it, with the words to be spoken as they come."""
         notes: list[str] = []
+        last = self.state.item(self.last)
+        if form.CORRECTS.search(said) and last and last.value and self.current != "R1":
+            notes = [f'They may be saying that something was written down wrong. The last thing put down was {last.id} {last.text} = {last.value}. If they correct that, or another line of the form, '
+                     f'act is "correct": put what is right under THAT line, in English, leave {self.current} out unless they answered it too, add no new condition for it, and ask {self.current} again.']
         for attempt in range(2):
             stream = self.model(said, notes, "", turn)
             head, rest = await _split(stream)
@@ -500,6 +529,8 @@ class Call:
                 self.set_language(lang)
                 switched = True
             before = len(self.state.conditions)
+            untouched = copy.deepcopy(self.state)
+            turn["act"] = head.get("act")
             problems = self.state.apply(head, self.current, said)
             if self.state.unplaced and attempt == 0:
                 # Said, and about to be lost: the reply is read once more, for that only.
@@ -507,7 +538,8 @@ class Call:
                 self.log.add("reading", attempt=attempt, reading=head, unplaced=self.state.unplaced)
                 self.log.n["llm_repeats"] += 1
                 turn["repeated"] = "an illness was named and not put down"
-                notes = [f'They named "{self.state.unplaced}", and it is not under Conditions. If THEY have it, put it in "new" with a short English name and what they told of it. If it is someone else\'s, or is there already under another name, leave "new" out.']
+                notes += [f'They named "{self.state.unplaced}", and it is not under Conditions. If THEY have it, put it in "new" with a short English name and what they told of it. If it is someone else\'s, or is there already under another name, leave "new" out. Never make an illness out of words that correct something told before.']
+                self.state = untouched  # read afresh, not on top of the first reading
                 continue
             self.state.place(self.current)
             nxt = self.state.next_id()
@@ -637,6 +669,7 @@ class Call:
                 if not self.audio_started:
                     self.audio_started = self.speaking = True
                     turn["t_audio"] = self.spoke_at = time.monotonic()
+                    self.last = self.current if asks != self.current else self.last
                     self.current, self.said, self.snapshot, self.holds = asks, "", None, 0
                     self.state.asked(asks)
                     await self.set_pause(asks)
@@ -830,7 +863,7 @@ RESTART = 3  # the exit code that makes "Start Tele-MER.bat" start it again
 async def reload_when_changed() -> None:
     """New code is never left waiting behind an old window: between calls, a changed file restarts the server."""
     def files():  # listed each time: switching a git branch takes files away and brings others
-        found = [HERE / f for f in ("server.py", "form.py", "prompts.py", "script.txt")] + sorted((HERE / "languages").glob("*.json"))
+        found = [HERE / f for f in ("server.py", "form.py", "medicines.py", "medicines.json", "prompts.py", "script.txt")] + sorted((HERE / "languages").glob("*.json"))
         return [(f.name, f.stat().st_mtime) for f in found]
 
     was = files()

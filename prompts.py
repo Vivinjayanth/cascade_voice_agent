@@ -28,6 +28,7 @@ THE JSON (leave out what is empty, except "act" and "next")
 - more: a line you filled whose question has a part they did not tell. Do not use it when they said they do not know.
 - skip: lines marked (if it applies) that do not apply after what they said.
 - new: each illness they say THEY have or had that is not on the form yet, now or long ago. card is one of the CARDS exactly, or "UNIVERSAL" when none fits. told: what this reply already says about it, by its line number. A medicine alone is not an illness: "I take X every day" goes in note, with no new and no guess at what X is for.
+- "That is not what I said", "I meant ...": act "correct", with the right value under the line it belongs to, mostly the one asked just before. It is no answer to the question on the table.
 - drop: a condition they now say they never had.
 - note: something about their health that fits no line.
 - lang: ALWAYS. The language of the reply, or the one they ask for: en-IN, hi-IN, kn-IN, ta-IN, te-IN, ml-IN, mr-IN, bn-IN, gu-IN, pa-IN, od-IN. Judge by the words, not the letters: Hindi or Kannada is often written in English letters ("mujhe samajh nahi aaya" is hi-IN, "nanage gottilla" is kn-IN). English medical words inside another language do not make it English.
