@@ -29,4 +29,4 @@ Nothing that is asked or read out is typed into the code. After a change to the 
 The first run of translate.py also turns lines such as "Surgical: Procedure name, date" into spoken questions (languages/en-IN.json).
 All these are plain text: read them, and correct them by hand where a native speaker would say it differently.
 
-Ready now: English, Hindi and Kannada. Other languages work, but the model words their questions itself until `translate.py` has been run for them.
+All 11 languages are prepared. The translations are machine-made: a native speaker should read each file in `languages` before real use.
