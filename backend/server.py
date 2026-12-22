@@ -1,4 +1,4 @@
-"""Tele-MER voice agent in the browser. Run:  python server.py   then open http://localhost:8771
+"""Tele-MER voice agent in the browser. Run:  python backend/server.py   then open http://localhost:8771
 
 Browser mic -> Sarvam speech-to-text -> Sarvam LLM -> Sarvam text-to-speech -> browser. The model reads a reply and
 says what it would ask next; form.py checks that before a word is spoken.
@@ -23,8 +23,10 @@ import form
 import medicines
 from prompts import SPEAK, SYSTEM, user_message
 
-HERE = Path(__file__).parent
-CALLS = HERE / "calls"
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent  # the key (.env) and the logs (calls) stay outside the code
+PAGE = ROOT / "frontend" / "index.html"
+CALLS = ROOT / "calls"
 PORT = 8771
 API = os.getenv("SARVAM_URL", "https://api.sarvam.ai")  # another address only in test_app.py
 #: Made for live talk, and never "thinks" first: on /v2, sarvam-105b spent all its tokens thinking and said nothing.
@@ -65,7 +67,7 @@ MORE_SECS = 1.5
 
 def api_key() -> str:
     """Read at every call, so a key added to .env works without a restart."""
-    env = HERE / ".env"
+    env = ROOT / ".env"
     if env.exists():
         for line in env.read_text(encoding="utf-8-sig").splitlines():
             name, _, value = line.partition("=")
@@ -880,11 +882,11 @@ async def reload_when_changed() -> None:
 
 
 async def page(_request):
-    return web.FileResponse(HERE / "index.html", headers={"Cache-Control": "no-store"})
+    return web.FileResponse(PAGE, headers={"Cache-Control": "no-store"})
 
 
 async def ready(_request):
-    return web.json_response({"version": f"{STARTED}-{(HERE / 'index.html').stat().st_mtime}", "key": bool(api_key()), "env": str(HERE / ".env"), "languages": {k: v[0] for k, v in LANGS.items()}})
+    return web.json_response({"version": f"{STARTED}-{PAGE.stat().st_mtime}", "key": bool(api_key()), "env": str(ROOT / ".env"), "languages": {k: v[0] for k, v in LANGS.items()}})
 
 
 async def call(request):
@@ -896,7 +898,7 @@ async def call(request):
     await browser.prepare(request)
     key = api_key()
     if not key:
-        await browser.send_json({"t": "error", "text": f"Add SARVAM_API_KEY to {HERE / '.env'} first."})
+        await browser.send_json({"t": "error", "text": f"Add SARVAM_API_KEY to {ROOT / '.env'} first."})
         await browser.close()
         return browser
     LIVE.add(browser)
@@ -918,7 +920,7 @@ def app():
 if __name__ == "__main__":
     print(f"Open http://localhost:{PORT} in Chrome or Edge.  Press Ctrl+C to stop.")
     if not api_key():
-        print(f"No key yet: add SARVAM_API_KEY to {HERE / '.env'}")
+        print(f"No key yet: add SARVAM_API_KEY to {ROOT / '.env'}")
     server = app()
 
     async def watch_files(_app):

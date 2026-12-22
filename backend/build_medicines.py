@@ -1,6 +1,6 @@
 """Makes medicines.json, once, from official lists: which medicines there are in India, and what each is used for.
 
-    python build_medicines.py <folder with ja.txt and nlem.txt> [folder of the unpacked brand list]
+    python backend/build_medicines.py <folder with ja.txt and nlem.txt> [folder of the unpacked brand list]
 
 ja.txt    pdftotext -layout of the Jan Aushadhi list, 2,110 medicines (Press Information Bureau, Government of India):
           https://static.pib.gov.in/WriteReadData/specificdocs/documents/2026/feb/doc202626781701.pdf
