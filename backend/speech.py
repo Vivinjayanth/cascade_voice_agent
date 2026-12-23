@@ -88,6 +88,30 @@ def roman(text: str) -> str:
     return out
 
 
+# -- numbers -------------------------------------------------------------------------------------------
+def digits(text: str) -> str:
+    """"one twenty by eighty" -> "120 by 80", "three ninety six" -> "396", "one lakh" -> "100000"."""
+    big = {"hundred": 100, "thousand": 1000, "lakh": 100000}
+    word = rf"(?:{'|'.join([*NUMBERS, *big])})\b"
+
+    def number(m):
+        out, now = [], None
+        for w in re.findall(word, m[0].lower()):
+            n = NUMBERS.get(w)
+            if w in big:
+                now = (now or 1) * big[w]
+            elif now is None:
+                now = n
+            elif now >= 100 and now % 100 == 0 or (n < 10 and now % 10 == 0 and now % 100 >= 20):
+                now += n
+            elif now < 10 or (n < 10 and now % 10 == 0 and now % 100 < 20):
+                now = now * (100 if n >= 10 else 10) + n
+            else:
+                out, now = [*out, now], n
+        return " ".join(map(str, [*out, now]))
+    return re.sub(rf"\b{word}(?:(?:[\s-]+|(?<=hundred) and ){word})*\b", number, text, flags=re.I)
+
+
 # -- dates --------------------------------------------------------------------------------------------
 NUMBERS = {w: n for n, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split())}
 NUMBERS |= {w: n * 10 for n, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)}

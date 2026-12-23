@@ -14,8 +14,7 @@ import aiohttp
 from aiohttp import web
 
 import form
-import medicines
-from brain import API, FILLER, LANGS, LLM_MODEL, MAX_HOLDS, MORE_SECS, PAUSE_MS, SILENT_SECS, V4, VOICE_AT, Brain, _once, language_of, phrases
+from brain import API, FILLER, LANGS, LLM_MODEL, MAX_HOLDS, PAUSE_MS, SILENT_SECS, V4, VOICE_AT, Brain, _once, language_of, phrases
 from call_log import PRICE, ROOT, Log, api_key
 from reload import LIVE, STARTED, reload_when_changed
 
@@ -39,7 +38,6 @@ class Call(Brain):
         self.snapshot = None
         self.hints = True  # the names of medicines, for speech to text
         self.speech_end = self.quiet_since = self.spoke_at = time.monotonic()
-        self.pause = PAUSE_MS
         self.silences = self.turn_no = self.holds = 0
         self.played, self.over = asyncio.Event(), asyncio.Event()
         self.reason = "The call was closed."
@@ -75,10 +73,10 @@ class Call(Brain):
         while not self.over.is_set():
             q = {
                 "language_code": self.lang.replace("od-", "or-") if self.fixed else "auto", "model": "saaras:v4", "stream_type": "fast",
-                "mode": "codemix", "encoding": "linear16", "sample_rate": 16000, "threshold": VOICE_AT, "min_speech_duration_ms": 300, "silence_duration_ms": self.pause,
+                "mode": "codemix", "encoding": "linear16", "sample_rate": 16000, "threshold": VOICE_AT, "min_speech_duration_ms": 300, "silence_duration_ms": PAUSE_MS,
             }
-            if self.hints:
-                q["keyterms"] = json.dumps(medicines.common())
+            if self.hints and self.listen_for():
+                q["keyterms"] = json.dumps(self.listen_for())
             try:
                 async with self.http.ws_connect(
                     f"{API.replace('http', 'ws', 1)}/speech-to-text-realtime/ws?{urlencode(q)}", headers={"api-subscription-key": self.key},
@@ -136,13 +134,13 @@ class Call(Brain):
         elif kind == "transcript.final":
             await self.tell("partial", text="")
             if text:
-                await self.finished_saying(text, e.get("language"), e.get("language_confidence"))
+                await self.finished_saying(text, e.get("language"))
             else:
                 await self.tell("status", status="listening")
         elif kind == "session.end" and e.get("audio_duration_s"):
             self.log.add("stt.billed", seconds=e["audio_duration_s"])
 
-    async def finished_saying(self, text: str, lang=None, sure=None) -> None:
+    async def finished_saying(self, text: str, lang=None, typed: bool = False) -> None:
         if self.opening or self.closing:
             self.log.add("said_over_fixed_words", text=text)
             return
@@ -160,15 +158,13 @@ class Call(Brain):
                 await self.stop_reply()
             else:
                 await self.take_back()
-        self.follow_language(lang, sure, text)
+        self.follow_language(lang, text)
         self.quiet_since, self.silences = time.monotonic(), 0
         self.said = f"{self.said} {text}".strip()
-        self.task = asyncio.create_task(self.guarded(self.reply_when_done(self.said)))
+        self.task = asyncio.create_task(self.guarded(self.reply(self.said) if typed else self.reply_when_done(self.said)))
 
     async def reply_when_done(self, said: str) -> None:
-        if form.unfinished(said):
-            self.log.add("waiting_for_the_rest", said=said)
-            await asyncio.sleep(MORE_SECS)
+        await asyncio.sleep(self.wait_after(said))
         await self.reply(said)
 
     async def stop_reply(self) -> None:
@@ -257,7 +253,7 @@ class Call(Brain):
     async def reply(self, said: str, silent: bool = False) -> None:
         self.turn_no += 1
         now = time.monotonic()
-        turn = {"turn": self.turn_no, "said": said, "asked": self.current, "language": self.lang, "t_end": self.speech_end, "t_final": now, "pause": self.pause}
+        turn = {"turn": self.turn_no, "said": said, "asked": self.current, "language": self.lang, "t_end": self.speech_end, "t_final": now, "pause": PAUSE_MS}
         self.audio_started = False
         self.snapshot = (copy.deepcopy(self.state), self.current, list(self.history))
         await self.tell("status", status="thinking")
@@ -359,7 +355,7 @@ class Call(Brain):
                     turn["t_audio"] = self.spoke_at = time.monotonic()
                     self.said, self.snapshot, self.holds = "", None, 0
                     self.heard_out(asks)
-                    await self.set_pause()
+                    await self.set_hearing()
                     await self.tell("status", status="speaking")
                 await self.browser.send_bytes(audio)
             elif e.get("type") == "event" and (e.get("data") or {}).get("event_type") == "final":
@@ -368,13 +364,11 @@ class Call(Brain):
                 raise RuntimeError(f"Text to speech: {(e.get('data') or {}).get('message')}")
         raise RuntimeError("The voice connection closed early")
 
-    async def set_pause(self) -> None:
-        pause = self.pause_after()
+    async def set_hearing(self) -> None:
         if self.stt is None or self.stt.closed:
             return
-        self.pause = pause
         # "auto" settles on a language; set again each turn so that a caller may change it.
-        await self.stt.send_json({"event": "config.update", "silence_duration_ms": pause, **({} if self.fixed else {"language_code": "auto"})})
+        await self.stt.send_json({"event": "config.update", **({"keyterms": self.listen_for()} if self.hints else {}), **({} if self.fixed else {"language_code": "auto"})})
 
     def finish_turn(self, turn: dict, spoken: str, asks: str, record: bool) -> None:
         row = self.log.turn(turn, spoken, asks, record)
@@ -402,10 +396,10 @@ class Call(Brain):
                     self.played.set()
                     await self.tell("status", status="listening")
                 if e.get("t") == "typed" and str(e.get("text") or "").strip():
-                    self.speech_end = time.monotonic() - self.pause / 1000
+                    self.speech_end = time.monotonic() - PAUSE_MS / 1000
                     self.log.add("typed", text=e["text"][:1000])
                     text = " ".join(e["text"].split())[:1000]
-                    await self.finished_saying(text, language_of(text, "en-IN"), 1)
+                    await self.finished_saying(text, language_of(text, "en-IN"), True)
         self.over.set()
 
     async def watch(self) -> None:

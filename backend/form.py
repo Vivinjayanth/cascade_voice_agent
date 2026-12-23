@@ -3,6 +3,7 @@
 The model reads a reply and proposes; this file decides. `State.apply` takes the model's reading, `State.next_id`
 is the only place that says which question is asked next.
 """
+import difflib
 import re
 from dataclasses import dataclass, field
 from datetime import date
@@ -41,7 +42,7 @@ class Item:
     odd: list[str] = field(default_factory=list)  # values nobody could have
     ask_as: str = ""  # asked in these words this time, not in the document's
     check: tuple = ()  # what a plain yes or no answers now: ("refuse",), ("name", heard, meant) or ("told", medicine, where it was told)
-    doubted: int = 0  # times the name of a medicine was asked again
+    doubted: list[str] = field(default_factory=list)  # names of medicines asked again
     declined: int = 0  # times they would not say
 
     @property
@@ -192,6 +193,18 @@ REFUSES = re.compile(
     r"(?:नहीं|नही) (?:बताना|बताऊ|बताएंगे)|बताना नहीं|जवाब नहीं देना|ಹೇಳಲ್ಲ|ಹೇಳೋಲ್ಲ|ಹೇಳೋದಿಲ್ಲ|ಹೇಳುವುದಿಲ್ಲ|ಹೇಳೋಕೆ ಇಷ್ಟ ?ಇಲ್ಲ|ಹೇಳಲು ಇಷ್ಟವಿಲ್ಲ", re.I)
 #: The same, as the model writes it down for an answer.
 REFUSAL = re.compile(r"^(?:yes, |no, )?(?:(?:the )?(?:applicant|caller) |they |he |she |i )?(?:(?:does not|doesn'?t|do not|don'?t|did not|not) (?:want|wish|willing|like)(?:ing)? to (?:answer|say|tell|share|disclose|discuss)|(?:would )?(?:prefers?|rather) not\b|refuse[sd]?\b|declines?d?\b|unwilling to)", re.I)
+#: Done with the call, not with the question.
+WANTS_OUT = re.compile(r"\bi (?:don'?t|do not) want to (?:talk|speak|continue|go on|do this)\b(?! about)", re.I)
+#: Said to show they listen: neither a yes nor a no.
+HOLLOW = re.compile(r"^\W*(?:(?:ok(?:ay)?|h+m+|thanks?|thank you|all ?right|right|i see|uh+|ah+|oh)\W*)+$", re.I)
+_ONLY_NO = re.compile(r"\b(?:no|nope|nah|nahi|nahin|na|illa|nothing|none|never|at all|like that|such|i said|said|bola|kaha|maine|aisa|kuch|koi|bhi|hai|hua|sir|madam|ma'?am)\b|नहीं|नही|ಇಲ್ಲ", re.I)
+DENIES = re.compile(r"\b(?:don'?t|do not|never|didn'?t) (?:have|had) (?:any|those|these|that|such|it|them|this)\b|\bnone of (?:these|those|them)\b", re.I)
+YES_OR_NO = re.compile(r"^(?:Do|Does|Did|Are|Is|Was|Were|Have|Has|You mentioned)\b")
+ASKS_US = re.compile(r"\?|^\W*(?:no,? )?(?:why|what|how|can i know|did you)\b", re.I)
+#: What they call the lines about themselves: "I want to answer my gender first".
+OWN_LINES = {"A3": r"\bmy (?:full )?name\b", "A4": r"\b(?:date of birth|birth ?date)\b", "A5": r"\b(?:gender|sex)\b", "A6": r"\bheight\b", "A7": r"\bweight\b"}
+#: Used without the leading word edge after a number ("183cm").
+_LONG, _HEAVY = r"\b(?:cms?|centi\w*|feet|foot|ft|inch\w*)\b", r"\b(?:kgs?|kilo\w*)\b"
 DATE = re.compile(r"\b(\d{1,2})[\s/.-]+(\d{1,2})[\s/.-]+((?:19|20)\d\d)\b")
 
 
@@ -346,6 +359,7 @@ class State:
         self.ended = ""  # why the call stops early
         self.stopping = False  # asked whether they want to stop
         self.wondered: dict[str, str] = {}  # questions put in because of a medicine: line -> card
+        self.asked_twice: set[str] = set()  # list questions asked again, because the illness told belongs to another one
         self.unplaced = ""  # an illness they named that is under no condition yet
 
     # -- reading it -------------------------------------------------------------------------
@@ -426,11 +440,15 @@ class State:
                 got["act"] = "stop"
             elif len(said.split()) <= 4:  # "No, go on" is no answer to the health question before it
                 got = {"act": "repeat", "next": current}
+        elif WANTS_OUT.search(said) and got.get("act") != "human":
+            got["act"] = "stop"
         elif ASIDE.search(said):
             got = {"act": "unclear", "next": current}
         elif current[:1] == "Q" and not got.get("new") and LANGUAGE.search(said):
             got = {"act": "repeat", "next": current}
         wanted = self.item(current)
+        if wanted and not waiting:
+            self._put_right(wanted, got, said)
         if wanted and not self.stopping and not waiting:
             settled = self._settle(wanted, got, said)
             if settled is not None:
@@ -447,7 +465,8 @@ class State:
         if act == "answer" and current[:1] == "Q" and asking and asking.asks < 2 and got.get("lang") in (None, "", "en-IN") and is_stray(said, asking.text):
             # Once only: said again after a second asking, it is taken for the name of an illness we do not know.
             return ["Their words were not clear and may not have been meant for you. Say so in a few words and ask the same question again."]
-        if act in ("repeat", "question", "complaint") and asking and asking.free < MAX_ASKS:
+        silent_on_it = act == "correct" and current not in {line_id(k) for k in (got["a"] if isinstance(got.get("a"), dict) else ())}
+        if (act in ("repeat", "question", "complaint") or silent_on_it) and asking and asking.free < MAX_ASKS:
             asking.free += 1
         if act == "human":
             self._flag("The applicant asked to speak with a person.")
@@ -468,8 +487,7 @@ class State:
                 told = new.get("told")
                 for n, value in (told.items() if made and isinstance(told, dict) else ()):
                     item = self.item(f"{made.id}.{str(n).split('.')[-1]}")
-                    # A number they never said is the model's own: left open, and asked.
-                    if item and value and not lacks(item.text, str(value)) and not _says_nothing(item, str(value)) and not (said and re.search(r"\d\d", str(value)) and not re.search(r"\d", said)) and not self._check(item, str(value)):
+                    if item and value and not self._not_told(item, str(value), said) and not lacks(item.text, str(value)) and not _says_nothing(item, str(value)) and not self._check(item, str(value)):
                         item.value, item.status = " ".join(str(value).split())[:400], "done"
         fresh = self.conditions[known:]
         years = re.findall(r"\b(?:19|20)\d\d\b", said)
@@ -525,12 +543,16 @@ class State:
                 continue  # a "no" to a question that was not asked yet, or an agreement: it must be asked
             if iid == "A4" and said_date(said):
                 value = said_date(said)
+            if item and ("blood pressure reading" in item.text or iid in ("A6", "A7")):
+                value = speech.digits(value)
+            if item and iid != current and self._not_told(item, value, said) or (iid == "A5" and value.isascii() and not re.search(rf"male|man\b|other|trans|binary|\bboy|girl|lad(?:y|ies)|gent|{DONT_KNOW[1:]}", value, re.I)):
+                continue
             if item and iid == current and unknown and item.tries < 2 and got.get("lang") in (None, "", "en-IN") and is_stray(said, item.text):
                 problems.append(f"{iid}: what they said was not clear (heard: {said[:60]}). Say so and ask again.")
                 continue  # "Amanthago" is not "I don't know"
             if item is None or not value or _says_nothing(item, value) or (iid == current and act in NOT_ANSWERS and not (unknown and act == "unclear")):
                 continue
-            if iid in ("A4", "A6", "A7") and item.status == "done" and not (iid == "A4" and said_date(said)) and (value == item.value or (said and not re.search(r"\d", said))):
+            if iid in ("A4", "A6", "A7") and item.status == "done" and not (iid == "A4" and said_date(said)) and (value == item.value or (said and not re.search(r"\d", speech.digits(said)))):
                 # "My weight is wrong", and no new one: a model makes one up. The old one goes, and it is asked again.
                 item.before.append(item.value)
                 item.value, item.status, item.asks = "", "open", 0
@@ -544,7 +566,7 @@ class State:
                 value = re.sub(r"\s*\d.*$", "", value) or value  # "Arun Mehta531985": a date run into the name
             if iid == "A4":
                 value = iso_date(value)
-            feet = re.search(r"(\d)\s*(?:feet|foot|ft|')\W*(?:and\s*)?(\d{1,2})?", value, re.I) if iid == "A6" and "cm" not in value else None
+            feet = re.search(r"(?<!\d)(\d)\s*(?:feet|foot|ft|')\W*(?:and\s*)?(\d{1,2})?", value, re.I) if iid == "A6" and "cm" not in value else None
             if feet:
                 value = f"{round(int(feet[1]) * 30.48 + int(feet[2] or 0) * 2.54)} cm"
             if re.fullmatch(r"\d+(?:\.\d+)?", value) and iid in ("A6", "A7"):
@@ -569,6 +591,8 @@ class State:
                 item.before.append(item.value)
                 if iid == "A4":
                     problems += self._times_again(value)
+            elif iid in NAMES_CONDITION and _is(value, "no") and _is(item.value, "yes") and item.more:
+                item.before.append(item.value)  # "yes" was misheard: which one it is needs no answer
             elif item.more and item.value and unknown:
                 value = f"{item.value}; {item.more}: don't know"  # what they did tell is kept
             elif item.more and item.value:
@@ -605,6 +629,7 @@ class State:
             item = self.item(line_id(iid))
             if item and item.only_if and item.status == "open":
                 item.status = "skipped"
+        self._ask_list_again(asking, fresh)
         self._follow_on()
         self._told_medicine()
         if act in ("answer", "correct") and not fresh and not self.ended:
@@ -621,6 +646,63 @@ class State:
                 cur.status, cur.flag = ("done", cur.flag) if cur.value else ("unanswered", "asked and not answered")
             problems = [p for p in problems if not p.startswith(current + ":")]
         return problems
+
+    def _put_right(self, item: Item, got: dict, said: str) -> None:
+        """Replies the model reads wrongly again and again, settled by their words. Changes ``got``."""
+        act, a = str(got.get("act") or "answer"), {line_id(k): v for k, v in got["a"].items()} if isinstance(got.get("a"), dict) else {}
+        if act == "refuse" and said.isascii() and len(said.split()) < 3 and not REFUSES.search(said):
+            act = "unclear"  # "Na bolat."
+        if item.id not in ("A2", "R1", "D1") and not item.check and HOLLOW.match(said) and act != "stop":
+            act, a = "unclear", {}  # "Okay." is no yes to a list of illnesses
+            item.free += item.free < MAX_ASKS
+        changed = any((i := self.item(k)) and i.value != str(v) for k, v in a.items() if k != item.id)
+        if act in ("unclear", "correct", "complaint") and not changed and not got.get("new") and YES_OR_NO.match(item.text) and yes_no(said) == "no" and "?" not in said and (
+                DENIES.search(said) or not re.search(r"\w", _ONLY_NO.sub(" ", said))):
+            act, a = "answer", {item.id: "no"}  # "No, I said I don't have any of those"
+        if act == "unclear" and ASKS_US.search(said):
+            act = "question"
+        # Height told where weight is asked, or the other way round.
+        for here, there, unit, own in (("A7", "A6", _LONG, _HEAVY), ("A6", "A7", _HEAVY, _LONG)):
+            told = str(a.get(here) or "") or (speech.digits(said) if item.id in ("A6", "A7") and act in ("unclear", "complaint", "question") else "")
+            if re.search(rf"\d\W*{unit[2:]}", told, re.I) and not re.search(own, told, re.I):
+                a.pop(here, None)
+                a.setdefault(there, re.sub(r"^\D+", "", told)[:80].rstrip(" ."))
+                act = "answer"
+                self._reopen(there)
+        if item.id == "A6" and "A6" not in a and re.search(rf"\d\W*{_LONG[2:]}", said, re.I) and act == "unclear":
+            act, a = "answer", {**a, "A6": re.sub(r"^\D+", "", said)[:80].rstrip(" .")}
+        back = next((k for k, words in OWN_LINES.items() if k != item.id and re.search(words, said, re.I) and self._reopen(k)), "")
+        if back and item.id[0] == "A" and not re.search(r"\d", str(a.get(item.id) or "")):
+            a.pop(item.id, None)
+            act = act if a else "repeat"
+        got["act"], got["a"] = act, a
+
+    def _reopen(self, iid: str) -> bool:
+        """A line about themselves that was left without an answer is asked again."""
+        item = self.item(iid)
+        if not item or item.status != "unanswered":
+            return False
+        item.status, item.asks, item.free, item.flag, item.odd = "open", 0, 0, "", []
+        return True
+
+    @staticmethod
+    def _not_told(item: Item, value: str, said: str) -> bool:
+        """Put down for a line nobody has asked yet, and not in what they said: the model's own. It is asked."""
+        if item.id[0] != "C" or item.asks or re.search(DONT_KNOW, value, re.I):
+            return False
+        number = re.search(r"\d", speech.digits(said))
+        if said and not number and re.search(r"\d\d" if len(said.split()) > 4 else r"\d", value):
+            return True
+        if "blood pressure reading" in item.text:
+            return not re.search(r"\d", speech.digits(value))
+        return bool(re.match(r"When\b", item.text)) and value.isascii() and not _WHEN.search(value) and not _SPAN.search(value)
+
+    def _ask_list_again(self, item: Item | None, fresh: list) -> None:
+        """"COVID" is no answer to "any ear, nose or eye problems?": once its own questions are done, that one is asked again."""
+        if fresh and item and item.id in NAMES_CONDITION - SYMPTOMS - self.asked_twice and _is(item.value, "yes") and not any(
+                c.card == UNIVERSAL or item.id in CARDS[c.card][0] for c in self.conditions if not c.dropped and (c in fresh or c.question == item.id)):
+            self.asked_twice.add(item.id)
+            item.value, item.more, item.flag, item.status, item.asks, item.free = "", "", "", "open", 0, 0
 
     # -- what a plain yes or no answers, when it is not the form's own question ----------------
     def _settle(self, item: Item, got: dict, said: str) -> list[str] | None:
@@ -661,12 +743,14 @@ class State:
             return ""  # another line comes next (an illness just told): a "yes" would answer that one, so the name is only flagged
         letters = next(iter(speech.spelled(said)), "")
         meant = next((n for n in (letters, letters[1:]) if n in medicines.NAMES), "") or (medicines.like(letters) if letters else "")
-        if meant and item.doubted < 2:
-            heard, item.doubted = letters, 2
-        elif not item.doubted and (found := medicines.doubts(value, KNOWN_WORDS)):
-            (heard, meant), item.doubted = found[0], 1
+        found = [f for f in medicines.doubts(value, KNOWN_WORDS) if f[0] not in item.doubted and f[1] not in item.doubted]
+        if meant and meant not in item.doubted and len(item.doubted) < 3:
+            heard = letters
+        elif found and len(item.doubted) < 2:
+            heard, meant = found[0]
         else:
             return ""
+        item.doubted.append(meant or heard)
         item.value, item.status, item.check, item.free = value, "open", ("name", heard, meant), item.free + 1
         item.more = "the name of the medicine, to be sure of it"
         ask = f'"I heard {meant.title()}. Is that right?"' if meant else f'"I heard {heard.title()}. Could you please say the name again, or spell it for me?"'
@@ -692,6 +776,9 @@ class State:
             return [f'{item.id}: it is not {meant.title()}. Say sorry in two words and ask them to say the name of the medicine again, or to spell it. Nothing else.']
         else:
             name = heard
+        if heard.lower() not in old.lower():  # spelled one way, written down another ("folitraks")
+            words = re.findall(r"[a-z]{4,}", old.lower())
+            heard = next(iter(difflib.get_close_matches(heard, words, 1, 0.7) or difflib.get_close_matches(meant, words, 1, 0.7)), heard)
         if re.search(r"\d", again) and len(medicines.named(old)) < 2 and name.lower() in again.lower():
             full = again  # said again with its dose
         else:
@@ -749,7 +836,7 @@ class State:
             source.value, source.more, source.flag = "; ".join(left), "", ""
             self.flags = [f for f in self.flags if not f.startswith(f"{c.name}: {name.title()} is not usually")]
             if not left:
-                source.status, source.asks, source.free, source.doubted, source.odd = "open", 0, 0, 0, []
+                source.status, source.asks, source.free, source.doubted, source.odd = "open", 0, 0, [], []
                 source.ask_as = f"And which medicine do you take for your {c.name}, with its dosage and how often?"
 
     def _told_before(self, asked: Item) -> str:
@@ -869,7 +956,7 @@ class State:
             self._flag(self.ended)
         for q in NAMES_CONDITION:
             i = val[q]
-            named = any(c.question == q and not c.dropped for c in self.conditions)
+            named = any(c.question == q and not c.dropped and (q not in self.asked_twice or c.card == UNIVERSAL or q in CARDS[c.card][0]) for c in self.conditions)
             if i.status == "done" and _is(i.value, "yes") and not named and i.asks < MAX_ASKS and not i.flag and not i.odd:
                 # "Yes" to a list of illnesses says nothing until it is known which.
                 told = any(q in CARDS[c.card][0] for c in self.conditions if not c.dropped)
@@ -886,6 +973,9 @@ class State:
             low, high, unit = (90, 230, "cm") if item.id == "A6" else (25, 250, "kg")
             if not n:
                 why = "no number was heard"
+            elif item.id == "A6" and re.search(r"\d\W*(?:feet|foot|ft)\b", value, re.I) and "cm" not in value:
+                m = re.fullmatch(r"([4-7])(\d|1[01])", n[0])
+                why = f"{n[0]} feet is not possible for an adult" + (f"; ask whether they mean {m[1]} feet {m[2]} inches" if m else "")
             elif not low <= float(n[0]) <= high:
                 why = f"{n[0]} {unit} is not possible for an adult"
         elif item.id == "A4":

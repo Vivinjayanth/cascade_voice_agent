@@ -8,6 +8,7 @@ import os
 import re
 
 import form
+import medicines
 from call_log import HERE, Log
 from prompts import SPEAK, SYSTEM, user_message
 
@@ -26,8 +27,9 @@ SCRIPTS = [
     ("od-IN", 0x0B00, 0x0B7F), ("ta-IN", 0x0B80, 0x0BFF), ("te-IN", 0x0C00, 0x0C7F), ("kn-IN", 0x0C80, 0x0CFF),
     ("ml-IN", 0x0D00, 0x0D7F),
 ]
-#: How long a pause ends the caller's turn. Longer where people stop to think or read from a strip of tablets.
-PAUSE_MS, LONG_PAUSE_MS = 600, 1000
+#: Sarvam hands over what was said after a pause of this long. Then she waits on (seconds), in case more comes: everywhere, where people stop to think or
+#: read from a strip of tablets, and after a sentence that is not finished ("Metformin for my"). Only a plain "no" is answered at once.
+PAUSE_MS, WAIT, LONG_WAIT, MORE_SECS = 600, 0.6, 1.2, 2.0
 LONG_ANSWER = re.compile(r"medic|dosage|name|date of birth|reading|describe|cause and nature", re.I)
 FILLER = re.compile(r"^(?:h+m+|m+h*m*|uh+|um+|ah+|ok(?:ay)?|हम्म|हूँ|हूं|ಹೂಂ|ಹ್ಞೂ|ಹ್ಞೂಂ|ಹ್ಮ್|ம்ம்)[\s.,!।]*$", re.I)
 SILENT_SECS = 12
@@ -38,8 +40,8 @@ TRANSLATED = {f.stem: json.loads(f.read_text(encoding="utf-8")) for f in (HERE /
 VOICE_AT = 0.5
 #: A reply is held back for more words this often, then given: people talking nearby must not keep her silent.
 MAX_HOLDS = 2
-#: Waited after a sentence that is not finished ("Metformin for my"), on top of the pause.
-MORE_SECS = 1.5
+#: The same in every language: "No, nothing." does not show that they now want English.
+ANY_LANGUAGE = set("yes yeah yep no nope ok okay nothing sir madam thank thanks you sorry hello hi please right".split())
 
 
 def language_of(text: str, spoken: str) -> str:
@@ -60,28 +62,27 @@ class Brain:
         self.lang = language if self.fixed else "en-IN"
         self.languages = [self.lang]
         self.pinned = False  # they asked for this language: kept, whatever they speak themselves
-        self.other: str | None = None  # a language heard once, too short to be sure of
         self.log, self.state = log, form.State()
         self.history: list[tuple[str, str]] = []
         self.current = "A2"
         self.last = ""  # the line asked before this one: what a "that is wrong" is mostly about
 
-    def follow_language(self, lang, sure, text: str) -> None:
+    def may_switch(self, lang: str, text: str) -> bool:
+        """One word never changes the language: it is often read in the wrong one. Two do; three where a name is told, which has no language."""
+        words = [w for w in text.split() if re.search(r"\w", w)]
+        item = self.state.item(self.current)
+        if len(words) < (3 if self.current == "A3" or (item and form.MEDICINE_NAME.search(item.text)) else 2):
+            return False
+        if lang != "en-IN":
+            return True
+        # Sarvam calls Hindi written in English letters English ("Aapko Hindi nahi aata kya?"): only real English counts.
+        words = re.findall(r"[a-z']+", text.lower())
+        return sum(w not in ANY_LANGUAGE for w in words) >= 2 and sum(w in form.ENGLISH for w in words) >= len(words) / 2
+
+    def follow_language(self, lang, text: str) -> None:
         lang = str(lang or "").replace("or-IN", "od-IN")
-        if self.fixed or self.pinned or lang not in LANGS or lang == self.lang:
-            self.other = None if lang == self.lang else self.other
-            return
-        if lang == "en-IN":
-            # Sarvam calls Hindi written in English letters English ("Aapko Hindi nahi aata kya?"): only real English counts.
-            words = re.findall(r"[a-z']+", text.lower())
-            if len(words) >= 3 and sum(w in form.ENGLISH for w in words) >= len(words) / 2:
-                self.set_language(lang)
-            return
-        # One short word is often read in the wrong language: not enough to change the call's.
-        if len(text.split()) >= 3 or float(sure or 0) >= 0.9 or self.other == lang:
+        if not self.fixed and not self.pinned and lang in LANGS and lang != self.lang and self.may_switch(lang, text):
             self.set_language(lang)
-        else:
-            self.other = lang
 
     def tongue(self) -> str:
         name = LANGS[self.lang][0]
@@ -89,14 +90,16 @@ class Brain:
 
     def set_language(self, lang: str) -> None:
         self.log.add("language", was=self.lang, now=lang)
-        self.lang, self.other = lang, None
+        self.lang = lang
         if lang not in self.languages:
             self.languages.append(lang)
 
-    async def plan(self, said: str, turn: dict, silent: bool = False):
+    async def plan(self, said: str, turn: dict, silent: bool = False, lost: bool = False):
         """The next question, settled, and its words as they come."""
         if silent:
-            return self.current, self.model("(silence)", ["The applicant has said nothing for a while. Gently check they are there and ask again."], self.current, turn)
+            return self.current, self.model("(silence)", [
+                "They spoke, but the line was not clear and no words came through. Say so in a few words, and ask again." if lost
+                else "The applicant has said nothing for a while. Gently check they are there and ask again."], self.current, turn)
         nxt, stream = await self.decide(said, turn)
         explained = nxt == self.current == "D1" and turn.get("act") in ("question", "repeat")
         if stream is not None and (explained or nxt == "D1"):
@@ -134,10 +137,21 @@ class Brain:
         if self.history and self.history[-1][0] == "Agent":
             self.history[-1] = ("Agent", self.history[-1][1] + " - (the applicant spoke over this)")
 
-    def pause_after(self) -> int:
-        """How long a pause ends the answer to the question just asked."""
+    def wait_after(self, said: str) -> float:
+        """How long she waits on after ``said`` (seconds, on top of PAUSE_MS), in case there is more to come."""
+        if form.unfinished(said):
+            self.log.add("waiting_for_the_rest", said=said)
+            return MORE_SECS
+        item, answer = self.state.item(self.current), form.yes_no(said)
+        if answer == "no" and len(said.split()) <= 3:
+            return 0
+        which = self.current in form.NAMES_CONDITION and answer == "yes" and len(said.split()) <= 2  # "Yes," - and which one?
+        return LONG_WAIT if which or (item and self.current[0] != "Q" and self.current != "A2" and LONG_ANSWER.search(item.text)) else WAIT
+
+    def listen_for(self) -> list[str] | None:
+        """Names of medicines, for speech to text, only where one may come: with the list always on, a short "Male" was heard as "Vildagliptin"."""
         item = self.state.item(self.current)
-        return LONG_PAUSE_MS if item and self.current[0] != "Q" and self.current != "A2" and LONG_ANSWER.search(item.text) else PAUSE_MS
+        return medicines.common() if item and form.MEDICINE.search(item.text) else None
 
     def words(self, text: str) -> str:
         """The document's words in the language of the call; "" where translate.py has not made them."""
@@ -188,7 +202,7 @@ class Brain:
                     self.set_language(speak)
                     switched = True
             elif lang in LANGS and lang != self.lang and not self.fixed and not self.pinned and (
-                len(said.split()) >= 3 or LANGS[lang][0].lower() in said.lower()
+                self.may_switch(lang, said) or LANGS[lang][0].lower() in said.lower()
             ):
                 self.set_language(lang)
                 switched = True

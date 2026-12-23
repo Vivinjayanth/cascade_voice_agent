@@ -71,7 +71,7 @@ async def ring(talk, language=""):
         print("    last seen:", [str(e)[:160] for e in seen if e["t"] != "form"][-8:]); raise
     finally:
         beat.cancel(); await pc.close()
-    return seen
+    return seen[:next(n for n, e in enumerate(seen) if e["t"] == "ended") + 1]  # her last sound may be reported after the end
 
 
 async def call_whole(fake):
@@ -126,9 +126,27 @@ async def call_spoken(fake):
     seen = await ring(talk); end = seen[-1]
     assert end["report"]["applicant"]["name"] == "Test Person" and end["report"]["applicant"]["gender"] == "male", end["report"]["applicant"]
     assert end["summary"]["languages"] == ["en-IN", "kn-IN"] and end["summary"]["api_calls"]["interruptions"] == 1, end["summary"]["api_calls"]
-    assert len(json.loads(fake.asked_of_stt["keyterms"])) == 50 and fake.asked_of_stt["language_code"] == "auto" and fake.asked_of_stt["silence_duration_ms"] == "600"
+    assert "keyterms" not in fake.asked_of_stt and all(u["keyterms"] is None for u in fake.told_stt) and fake.told_stt and fake.asked_of_stt["language_code"] == "auto" and fake.asked_of_stt["silence_duration_ms"] == "600"
     assert end["summary"]["usage"]["stt_seconds"] > 0
     assert fake.voices[-1] == "kn-IN"
+
+
+async def call_patient(fake):
+    """She waits: what they add before she begins is one answer, also when it starts just as she would; and speech without words is asked for again."""
+    fake.brain = obedient(ANSWERS)
+
+    async def talk(line, seen):
+        await until(lambda: fake.stt); await quiet(seen, 1)
+        await say(fake, "yes"); await asyncio.sleep(0.5)
+        await fake.stt.send_json({"event": "vad.speech_start"}); await asyncio.sleep(1)  # goes on, no words yet: she must not begin
+        assert not count(seen, "agent", turn=2)
+        await hear(fake, "I agree"); await until(lambda: count(seen, "said", text="yes I agree")); await quiet(seen, 2)
+        await fake.stt.send_json({"event": "vad.speech_start"}); await asyncio.sleep(1.1); await fake.stt.send_json({"event": "vad.speech_end"})
+        await until(lambda: any("no words came through" in r for r in fake.requests)); await quiet(seen, 3)
+        await line.send_json({"t": "end"})
+    end = (await ring(talk))[-1]
+    assert end["report"]["consent"] == "yes" and end["summary"]["api_calls"]["interruptions"] == 0
+    assert any(t["event"] == "speech_without_words" for t in log_of(end))
 
 
 async def call_noisy(fake):
@@ -198,7 +216,7 @@ async def other_site(_):
         assert r.status == 403
 
 
-TESTS = (call_whole, call_spoken, call_noisy, call_silent, call_broken, call_refused, call_dropped, other_site)
+TESTS = (call_whole, call_spoken, call_patient, call_noisy, call_silent, call_broken, call_refused, call_dropped, other_site)
 
 
 async def main(names):

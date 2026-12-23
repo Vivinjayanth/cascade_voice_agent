@@ -9,6 +9,7 @@ import tempfile
 import time
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 PAGE = int(os.getenv("TEST_PORT", "8778"))  # and the next one for the pretend Sarvam
 os.environ["SARVAM_URL"] = f"http://127.0.0.1:{PAGE + 1}"
@@ -395,12 +396,12 @@ def test_they_need_not_answer():
             t = copy.deepcopy(s); t.asked(q); t.apply(dict(reading), q, "I said I'd rather not say."); assert t.item(q).status == "refused"
             t = copy.deepcopy(s); t.asked(q); assert "willing" in t.apply({"a": {q: "no"}}, q, "No, I will answer.")[0] and t.next_id() == q and not t.item(q).value
     t.asked(q); t.apply({"a": {q: "2018"}}, q, "In 2018."); assert t.item(q).value == "2018" and t.item(q).status == "done"
-    s = at("Q1"); s.apply({"act": "refuse"}, "Q1", "..."); s.asked("Q1")
+    s = at("Q1"); s.apply({"act": "refuse"}, "Q1", "I'd rather not say"); s.asked("Q1")
     s.apply({"a": {"Q1": "yes"}, "new": [{"card": "K1", "name": "high BP"}]}, "Q1", "Yes, I have high BP."); assert s.next_id() == "C1.1" and s.conditions[0].card == "Hypertension"
     s = at("Q3"); s.item("Q2").asks, s.item("Q2").status, s.item("Q2").flag = 2, "refused", form.DECLINED  # said later after all
     s.apply({"act": "correct", "a": {"Q2": "no", "Q3": "no"}}, "Q3", "No, and no to the one before."); assert s.item("Q2").value == "no" and s.item("Q2").before == [form.DECLINED] and not s.item("Q2").flag
-    s = at("Q16"); s.apply({"act": "refuse"}, "Q16", "..."); s.asked("Q16"); s.apply({"act": "refuse"}, "Q16", "..."); assert s.next_id() == "Q17"  # nor what comes after a yes
-    s = at("A2"); s.apply({"act": "refuse"}, "A2", "..."); s.asked("A2"); s.apply({"act": "refuse"}, "A2", "..."); assert s.ended
+    s = at("Q16"); s.apply({"act": "refuse"}, "Q16", "I'd rather not say"); s.asked("Q16"); s.apply({"act": "refuse"}, "Q16", "I'd rather not say"); assert s.next_id() == "Q17"  # nor what comes after a yes
+    s = at("A2"); s.apply({"act": "refuse"}, "A2", "I'd rather not say"); s.asked("A2"); s.apply({"act": "refuse"}, "A2", "I'd rather not say"); assert s.ended
     for t in ("मैं नहीं बताना चाहता", "nahi bataunga", "ನಾನು ಹೇಳಲ್ಲ", "I'd rather not say", "skip this question", "I will not tell you"):
         assert form.REFUSES.search(t), t
     for t in ("uh, did you skip the question?", "I don't know what to say", "I don't want to continue this call", "the doctor did not tell me", "I would not say it hurts much, just a little", "I don't take anything"):
@@ -472,6 +473,68 @@ def test_sentences_that_go_on_and_dates_in_every_form():
     for t in ("5 3 2001", "5th March 2001", "fifth March two thousand one", "5 March 01", "05032001", "2001-03-05", "5 मार्च 2001", "५ मार्च २००१", "ಮಾರ್ಚ್ 5 2001", "15 March 2001, sorry, 5 March 2001", "5 March 2001, not 5 March 1991"):
         assert form.said_date(t) == "2001-03-05", (t, form.said_date(t))
     assert form.said_date("25 12 90") == "1990-12-25" and form.said_date("5 March 2001, no, 2002") == form.said_date("120 80 90") == ""
+
+
+def test_the_blunders_of_the_first_call_on_pipecat():
+    # A list always listened for turned a short "male" into a medicine; one word is no change of language, two are.
+    b = brain.Brain("", SimpleNamespace(add=lambda *a, **k: None)); b.current = "A5"; assert b.listen_for() is None
+    b.current = "M1a"; assert len(b.listen_for()) == 50
+    b.current = "Q3"
+    for lang, text, now in (("hi-IN", "नहीं", "en-IN"), ("hi-IN", "नहीं", "en-IN"), ("hi-IN", "नहीं है", "hi-IN"), ("en-IN", "No.", "hi-IN"), ("en-IN", "No, nothing.", "hi-IN"), ("en-IN", "Aapko samajh nahi aata", "hi-IN"),
+                            ("en-IN", "I don't have it", "en-IN"), ("kn-IN", "ಇಲ್ಲ", "en-IN"), ("kn-IN", "ನನಗೆ ಇಲ್ಲ", "kn-IN")):
+        b.follow_language(lang, text); assert b.lang == now, (text, b.lang)
+    b.current = "A3"; b.follow_language("hi-IN", "रवि राव"); assert b.lang == "kn-IN"  # a name has no language
+    # She waits: longest for a sentence that is not finished, not at all after a plain no.
+    b.current = "Q3"; assert b.wait_after("No, nothing.") == 0 < b.wait_after("I had some cough") < b.wait_after("Yes.") < b.wait_after("I take medicine for my")
+    b.current = "M1a"; assert b.wait_after("Dolo 650") == brain.LONG_WAIT
+
+    # "Okay" is no yes to a list of illnesses; and a "yes" that was misheard is taken back in one go.
+    s = at("Q5"); s.asked("Q5"); s.apply({"a": {"Q5": "yes"}}, "Q5", "Okay."); assert s.item("Q5").status == "open" and not s.item("Q5").value
+    for act, said, a in (("unclear", "Nahi nahi bola maine.", {}), ("correct", "No, I said I don't have any of those conditions. I think you misheard it.", {"C1.11": "yes"}), ("answer", "No.", {"Q5": "no"})):
+        s = at("Q5"); s.asked("Q5"); s.apply({"a": {"Q5": "yes"}}, "Q5", "Yes."); assert s.item("Q5").more
+        s.asked("Q5"); s.apply({"act": act, "a": a}, "Q5", said); assert s.item("Q5").value == "no" and s.item("Q5").status == "done" and s.next_id() == "Q6", (said, s.item("Q5"))
+    for said in ("No, why do you ask that?", "No, my weight is wrong", "No, I want to answer my gender first."):
+        s = at("Q5"); s.asked("Q5"); s.apply({"act": "unclear"}, "Q5", said); assert not s.item("Q5").value, said
+    s = at("Q5"); s.asked("Q5"); assert "want to end the call" in s.apply({"act": "refuse"}, "Q5", "I don't want to talk with you, yaar.")[0] and s.item("Q5").status == "open"
+    s = at("Q5"); s.asked("Q5"); s.apply({"act": "refuse"}, "Q5", "Na bolat."); assert not s.item("Q5").declined
+
+    # Questions to her are no failed tries, and a line about themselves can be gone back to.
+    s = at("A5"); g = s.item("A5"); tries = g.tries
+    for said in ("Why are you saying sorry for this?", "No, why are you sorry for my date of birth?"):
+        s.asked("A5"); s.apply({"act": "unclear", "a": {"A5": "why"}}, "A5", said); assert g.status == "open" and g.tries == tries and not g.value
+    s.asked("A5"); s.apply({"a": {"A5": "Amlokind"}}, "A5", "Amlokind."); assert not g.value
+    g.status = "unanswered"; assert s.next_id() == "A6"; s.asked("A6")
+    s.apply({"a": {"A6": "no, answer gender first"}}, "A6", "No, I want to answer my gender first."); assert s.next_id() == "A5" and not s.item("A6").odd
+    s.asked("A5"); s.apply({"a": {"A5": "male"}}, "A5", "Male."); assert s.next_id() == "A6"
+
+    # Height told where weight is asked is not the weight; "67 feet" may be 6 feet 7.
+    s.asked("A6"); assert "6 feet 7 inches" in s.apply({"act": "unclear"}, "A6", "I am around 67 feet.")[0] and not s.item("A6").value
+    s.item("A6").status = "unanswered"; s.asked("A7")
+    s.apply({"a": {"A7": "183 cm (5 feet 27 inches)"}}, "A7", "Right, so I am around one eighty three centimeters, five feet and twenty seven inch.")
+    assert s.item("A6").value.startswith("183 cm") and not s.item("A7").value and s.next_id() == "A7", (s.item("A6"), s.item("A7"))
+    s.asked("A7"); s.apply({"a": {"A7": "72 kg"}}, "A7", "72 kilos"); assert s.item("A7").value == "72 kg"
+    s = at("A6"); s.asked("A6"); s.apply({"a": {"A6": "5 feet 7 inches"}}, "A6", "Five feet seven"); assert s.item("A6").value == "170 cm"
+
+    # What the model makes up for lines nobody asked yet, and blood pressure told in words.
+    s = at("Q1"); s.asked("Q1"); s.apply({"a": {"Q1": "yes, high blood pressure"}, "new": [{"card": "K1", "name": "hypertension", "told": {"1": "high blood pressure"}}]}, "Q1", "Yes, I have high blood pressure.")
+    assert s.next_id() == "C1.1"; s.apply({"a": {"C1.2": "high blood pressure at diagnosis"}}, "Q1", "Yes, I have high blood pressure."); assert not s.item("C1.2").value
+    s.asked("C1.1"); s.apply({"a": {"C1.1": "2019", "C1.2": "150 by 95"}}, "C1.1", "In 2019, it was one fifty by ninety five."); assert s.item("C1.2").value == "150 by 95"
+    s.asked("C1.3"); assert "not a blood pressure" in s.apply({"a": {"C1.3": "three ninety six by one lakh"}}, "C1.3", "It was three ninety six by one lakh.")[0] and not s.item("C1.3").value
+    for t, d in {"one twenty by eighty": "120 by 80", "one twenty eighty": "120 80", "one hundred and thirty over ninety": "130 over 90", "one eighty three": "183", "one oh": "1 oh", "no one": "no 1", "one zero five": "105"}.items():
+        assert speech.digits(t) == d, (t, speech.digits(t))
+
+    # COVID told at the question about ear, nose and eyes: its own questions, then that one once more.
+    s = at("Q4"); s.asked("Q4"); s.apply({"a": {"Q4": "yes, COVID"}, "new": [{"card": "K35", "name": "COVID-19", "told": {"1": "COVID-19, 3 years ago"}}]}, "Q4", "Je COVID hoto."); assert s.next_id() == "C1.1" and not s.item("C1.1").value
+    for i in s.conditions[0].items:
+        i.status = "done"
+    assert s.next_id() == "Q4" and s.script("Q4"); s.asked("Q4"); s.apply({"a": {"Q4": "no"}}, "Q4", "No."); assert s.item("Q4").value == "no" and s.next_id() == "Q5"
+
+    # Two medicines, one of them spelled: the other one stays.
+    if "folitrax" in medicines.NAMES:
+        s = at("M1"); s.apply({"a": {"M1": "yes"}}, "M1", "Yes."); d = s.item("M1a")
+        assert "I heard Folitrax" in answer(s, "Udapa and FolitrakS", "The second is Folitrax, F O L I T R A C K S. Sorry, O L I T R A K S.")[0]
+        p = answer(s, "yes", "Yes."); assert "Udapa" in d.value and "Folitrax" in d.value and "I heard Udapa" in p[0], (p, d)
+        answer(s, "Udapa", "Udapa."); assert d.value.startswith("Udapa and Folitrax") and d.more == "dosage and how often" and s.next_id() == "M1a", d
 
 
 def test_every_line_can_be_said_in_every_language():
@@ -574,7 +637,7 @@ class Fake:
     """Sarvam, pretended. ``brain`` answers an LLM request: (current question, reply, whole message) -> text."""
 
     def __init__(self):
-        self.brain, self.requests, self.spoken, self.stt, self.slow, self.long, self.voices = None, [], [], None, 0, False, []
+        self.brain, self.requests, self.spoken, self.stt, self.slow, self.long, self.voices, self.told_stt = None, [], [], None, 0, False, [], []
 
     async def llm(self, request):
         body = await request.json()
@@ -613,8 +676,9 @@ class Fake:
     async def hear(self, request):
         ws = web.WebSocketResponse(); await ws.prepare(request); self.stt = ws; self.asked_of_stt = dict(request.query)
         await ws.send_json({"event": "session.begin", "request_id": "test"})
-        async for _ in ws:
-            pass
+        async for m in ws:
+            if m.type == aiohttp.WSMsgType.TEXT and "config.update" in m.data:
+                self.told_stt.append(json.loads(m.data))
         return ws
 
 
@@ -746,7 +810,7 @@ async def call_spoken(fake):
         await hear(fake, "I agree", partial=True); await hear(fake, "I agree")
         await until(lambda: count(seen, "said", text="yes I agree"))
         fake.slow = 0; fake.hold = True
-        await until(lambda: count(seen, "audio_end", turn=3))
+        await until(lambda: count(seen, "audio_end", turn=2))
         assert seen[-1]["t"] and count(seen, "form", current="A2")
         await hear(fake, "America"); await hear(fake, "hmm"); await asyncio.sleep(0.1); assert not count(seen, "flush")
         await hear(fake, "wait my name", partial=True)
@@ -754,7 +818,7 @@ async def call_spoken(fake):
         fake.hold = False
         await hear(fake, "ನನ್ನ ಹೆಸರು ಪರೀಕ್ಷೆ", lang="kn-IN")
         await until(lambda: any("Speak Kannada" in r for r in fake.requests))
-        await until(lambda: count(seen, "audio_end", turn=4))
+        await until(lambda: count(seen, "audio_end", turn=3))
         await ws.send_json({"t": "end"})
     seen = await ring(fake, talk)
     end = seen[-1]
@@ -782,9 +846,9 @@ async def call_corrected(fake):
         await until(lambda: count(seen, "status", status="listening") and fake.stt)
         began = time.monotonic(); await hear(fake, "yes and"); await asyncio.sleep(0.3)
         assert not count(seen, "said"); await hear(fake, "I agree", partial=True); await answer("I agree", 2)
-        assert count(seen, "said", text="yes and I agree") == 1 and time.monotonic() - began < server.MORE_SECS + 1
+        assert count(seen, "said", text="yes and I agree") == 1 and time.monotonic() - began < 4
         await ws.send_json({"t": "end"})
-    seen = await ring(fake, talk); assert "keyterms" in fake.asked_of_stt and len(json.loads(fake.asked_of_stt["keyterms"])) == 50
+    seen = await ring(fake, talk); assert "keyterms" not in fake.asked_of_stt and fake.told_stt[-1]["keyterms"] is None
 
     said = {"breathing or respiratory": "I said no sugar", "You declare": "what does this mean"}
     fake.spoken.clear()

@@ -44,9 +44,7 @@ from pipecat.turns.user_stop import ExternalUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
-import form
-import medicines
-from brain import API, FILLER, LANGS, LLM_MODEL, MAX_HOLDS, MORE_SECS, PAUSE_MS, SILENT_SECS, VOICE_AT, Brain, _once, language_of, phrases
+from brain import API, FILLER, LANGS, LLM_MODEL, MAX_HOLDS, PAUSE_MS, SILENT_SECS, VOICE_AT, Brain, _once, language_of, phrases
 from call_log import PRICE, ROOT, Log, api_key
 from reload import LIVE, STARTED, reload_when_changed
 
@@ -74,7 +72,10 @@ class Examiner(SarvamLLMService):
         self.saved = None  # the form as it was before a reply that nobody has heard yet
         self.said = self.asks = self.spoken = ""
         self.turn: dict = {}
-        self.heard = None  # the language they spoke, how sure Sarvam is, the words
+        self.heard = None  # the language they spoke, the words
+        self.talking = False  # a voice is heard now, or was and its words are still to come
+        self.unheard = False  # just now: she says so
+        self.lost = 0  # times in a row that they spoke and no words came
         self.speech_end = self.spoke_at = time.monotonic()
 
     @property
@@ -113,10 +114,12 @@ class Examiner(SarvamLLMService):
         self.saved, self.said, self.holds = None, "", 0
         self.brain.heard_out(self.asks)
         self.brain.history.append(("Agent", self.spoken.strip()))
-        if not self.brain.fixed:  # Sarvam settles on a language; asked again each turn so that a caller may change it
-            await self.stt.update_config(language_code="auto")
+        # Sarvam settles on a language; asked again each turn so that a caller may change it.
+        await self.stt.update_config(keyterms=self.brain.listen_for(), **({} if self.brain.fixed else {"language_code": "auto"}))
 
     async def end_turn(self) -> None:
+        if self.over:
+            return
         turn, self.turn = self.turn, {}
         row = self.log.turn(turn, self.spoken.strip(), self.asks, not turn.get("silent")) if "t_audio" in turn else None
         if row:
@@ -165,12 +168,14 @@ class Examiner(SarvamLLMService):
             new = f"{self.said} {new}".strip()
             self.log.add("reply.taken_back", said=new)
         first, silent = not self.turn_no, bool(self.turn_no) and not new
+        lost = silent and self.lost > 0 and self.unheard
+        self.unheard = False
         if new:
-            self.silences = 0
+            self.silences = self.lost = 0
             if self.heard:
                 brain.follow_language(*self.heard)
                 self.heard = None
-        elif silent:
+        elif silent and not lost:
             self.silences += 1
             if self.silences > 2:
                 await self.finish("The applicant stopped answering.")
@@ -189,7 +194,7 @@ class Examiner(SarvamLLMService):
                 await self.tell("status", status="thinking")
                 if new:
                     await self.tell("said", text=new, turn=self.turn_no)
-                asks, words = await brain.plan(new, self.turn, silent)
+                asks, words = await brain.plan(new, self.turn, silent, lost)
                 self.closing = asks == "END"
                 await self.show_form()
                 self.turn["t_checked"] = time.monotonic()
@@ -204,6 +209,10 @@ class Examiner(SarvamLLMService):
             async for piece in pieces:
                 await self.use_voice(language_of(piece, self.brain.lang))
                 if not self.spoken:
+                    # They went on before she began: what they say belongs to the same answer. Words cancel this reply; a cough does not.
+                    until = time.monotonic() + 5
+                    while self.talking and not self.muted and time.monotonic() < until:
+                        await asyncio.sleep(0.05)
                     self.log.n["tts"] += 1
                     self.turn["t_text"] = time.monotonic()
                 self.spoken += piece + " "
@@ -262,10 +271,39 @@ class Examiner(SarvamLLMService):
 class Hearing(SarvamRealtimeSTTService):
     """An interruption empties Pipecat's queues. When the first and the last version of a short answer arrive together, the answer itself was lost."""
 
+    examiner = None  # set in run()
+    began = 0.0
+    waiting = None
+
     async def push_frame(self, frame, direction=FrameDirection.DOWNSTREAM):
+        if direction == FrameDirection.DOWNSTREAM and isinstance(frame, (ProposedUserStartedSpeakingFrame, ProposedUserStoppedSpeakingFrame, TranscriptionFrame)):
+            if self.waiting:
+                self.waiting.cancel()
+                self.waiting = None
+            self.examiner.talking = not isinstance(frame, TranscriptionFrame)
+            if isinstance(frame, ProposedUserStartedSpeakingFrame):
+                self.began = time.monotonic()
+            elif isinstance(frame, ProposedUserStoppedSpeakingFrame):
+                self.waiting = asyncio.create_task(self.no_words(time.monotonic() - self.began))
         if isinstance(frame, (TranscriptionFrame, ProposedUserStoppedSpeakingFrame)):
             frame.interruptible = False
         await super().push_frame(frame, direction)
+
+
+    async def no_words(self, secs: float) -> None:
+        """They spoke and no text came: she says so, not after a long silence. Three times in a row at most: it may be the room."""
+        await asyncio.sleep(0.6)
+        her = self.examiner
+        her.talking = False
+        await asyncio.sleep(1.2)
+        if her.speaking or her.muted or her.over or her.saved is not None or secs < 1:
+            return
+        self.waiting = None
+        her.log.add("speech_without_words", seconds=round(secs, 1))
+        her.lost += 1
+        if her.lost <= 3:
+            her.unheard = True
+            await her.worker.queue_frame(LLMRunFrame())
 
 
 class Muted(BaseUserMuteStrategy):
@@ -308,15 +346,12 @@ class WholeSentence(ExternalUserTurnStopStrategy):
             self.examiner.speech_end = time.monotonic()
         elif isinstance(frame, TranscriptionFrame):
             r = frame.result or {}
-            self.examiner.heard = (r.get("language") or frame.language, r.get("language_confidence"), frame.text)
+            self.examiner.heard = (r.get("language") or frame.language, frame.text)
         return await super().process_frame(frame)
 
     async def report_user_turn_stopped(self, **kwargs):
         await self.stop_waiting()
-        unfinished = form.unfinished(self._text)
-        secs = MORE_SECS if unfinished else (self.examiner.brain.pause_after() - PAUSE_MS) / 1000
-        if unfinished:
-            self.examiner.log.add("waiting_for_the_rest", said=self._text)
+        secs = self.examiner.brain.wait_after(self._text)
         if secs <= 0:
             return await super().report_user_turn_stopped(**kwargs)
         self.waiting = self.create_task(self.wait(secs, kwargs), "waiting for the rest")
@@ -373,7 +408,7 @@ async def run(connection, language: str) -> None:
     brain = Brain(language, log)
     transport = SmallWebRTCTransport(connection, TransportParams(audio_in_enabled=True, audio_out_enabled=True))
     stt = Hearing(
-        api_key=key, base_url=f"{WS}/speech-to-text-realtime/ws", sample_rate=16000, keyterms=medicines.common(),
+        api_key=key, base_url=f"{WS}/speech-to-text-realtime/ws", sample_rate=16000,
         settings=SarvamRealtimeSTTService.Settings(
             model="saaras:v4", language=brain.lang.replace("od-", "or-") if brain.fixed else None, mode="codemix", stream_type="fast",
             threshold=VOICE_AT, min_speech_duration_ms=300, silence_duration_ms=PAUSE_MS,
@@ -396,7 +431,7 @@ async def run(connection, language: str) -> None:
         # The page gets the finished words from the Examiner; what the model wrote to itself is nobody's business.
         rtvi_observer_params=RTVIObserverParams(bot_llm_enabled=False, bot_tts_enabled=False, bot_output_enabled=False, user_llm_enabled=False, metrics_enabled=False),
     )
-    examiner.tts, examiner.stt, examiner.worker = tts, stt, worker
+    examiner.tts, examiner.stt, examiner.worker, stt.examiner = tts, stt, worker, examiner
     log.n["stt_connections"] = 1
     log.add("call.start", language=brain.lang, fixed=brain.fixed, model=LLM_MODEL, prices=PRICE, pipeline="pipecat")
 
@@ -413,7 +448,7 @@ async def run(connection, language: str) -> None:
             text = " ".join(str((message.data or {}).get("text") or "").split())[:1000]
             if text:
                 log.add("typed", text=text)
-                examiner.heard, examiner.speech_end = (language_of(text, "en-IN"), 1, text), time.monotonic() - PAUSE_MS / 1000
+                examiner.heard, examiner.speech_end = (language_of(text, "en-IN"), text), time.monotonic() - PAUSE_MS / 1000
                 await rtvi.interrupt_bot()
                 await worker.flush_pipeline()
                 await worker.queue_frame(LLMMessagesAppendFrame(messages=[{"role": "user", "content": text}], run_llm=True))
@@ -443,6 +478,8 @@ async def run(connection, language: str) -> None:
         await runner.add_workers(worker)
         await runner.run()
     finally:
+        if stt.waiting:
+            stt.waiting.cancel()
         await examiner.finish("The call was closed.")  # nothing told so far is ever lost
 
 

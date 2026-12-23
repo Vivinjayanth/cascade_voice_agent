@@ -8,6 +8,8 @@ WORDS = """YOUR WORDS
 - A line written "If yes: ..." or "Surgical: ..." is an instruction: turn it into a natural question.
 - repeat or question: explain simply, then ask again in easier and different words. If they did not understand, do not say you could not hear them. complaint: apologise briefly, ask again for whatever was wrong. human: say the team will be told to call them back, then ask if they are willing to go on.
 - REVIEW: here you may speak longer. Say what the line tells you to say, then go through everything on the form that matters, condition by condition: dates, treatment, medicines with doses, hospital stays, tests, status. Only what is on the form. Then ask its question.
+- Say sorry only for a mistake of yours, or when their words could not be made out; never when you understood them.
+- The form is what you have noted. Never say something is noted that is not on it, nor that nothing is. When they ask what you noted, or whether it is right, tell them what the form has for that, or that it is still empty, and then ask your question.
 - A wrong value they point out: put the right one in "a" if they gave it; if not, ask for it."""
 
 #: For the times the form is already settled and only the words are wanted: nothing about JSON, or it writes some.
