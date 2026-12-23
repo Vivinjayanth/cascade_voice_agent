@@ -94,7 +94,9 @@ setInterval(async () => {
     version = version || v;
   } catch {}
 }, 3000);
+let site = {};
 fetch("/ready").then(r => r.json()).then(r => {
+  site = r;
   for (const [k, v] of Object.entries(r.languages)) $("lang").add(new Option(v, k));
   if (!r.key) error("Add your Sarvam key to " + r.env + " (after SARVAM_API_KEY=), save it, then press Start call.");
 });
@@ -113,18 +115,49 @@ async function start() {
     await inCtx.audioWorklet.addModule(URL.createObjectURL(new Blob([worklet], {type: "text/javascript"})));
   } catch (e) { error("The microphone could not be opened: " + e.message + ". Allow it in the address bar and use Chrome or Edge."); return reset(); }
   $("talk").replaceChildren(); $("form").replaceChildren(); $("done").style.display = "none"; bubbles = {}; live = null; over = false; at = 0; muted = false;
-  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/call?language=${$("lang").value}`);
+  if (site.webrtc) { try { await dial(); } catch (e) { error("The call could not be connected: " + e.message); hangUp(); return reset(); } }
+  else ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/call?language=${$("lang").value}`);
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
     node = new AudioWorkletNode(inCtx, "mic");
     node.port.onmessage = e => sound(e.data);
-    inCtx.createMediaStreamSource(mic).connect(node);
+    const source = inCtx.createMediaStreamSource(mic); source.connect(node);
+    if (gate) source.connect(new DelayNode(inCtx, {delayTime: 0.12})).connect(gate);
     $("end").disabled = $("mute").disabled = $("text").disabled = $("type").lastElementChild.disabled = false;
     began = Date.now(); clock = setInterval(() => { const s = (Date.now() - began) / 1000 | 0; $("time").textContent = (s / 60 | 0) + ":" + String(s % 60).padStart(2, "0"); }, 500);
   };
   ws.onmessage = e => typeof e.data === "string" ? on(JSON.parse(e.data)) : play(e.data);
   ws.onclose = () => { if (!over) error("The connection to the server was lost. What was said is saved in the calls folder."); reset(); };
 }
+// The Pipecat server (backend/agent.py): the sound goes by WebRTC, the messages by its data channel in Pipecat's RTVI form.
+// What comes out has the shape of a WebSocket, so the rest of the page does not know the difference.
+let pc = null, gate = null;
+const speaker = new Audio(); speaker.autoplay = true;
+async function dial() {
+  pc = new RTCPeerConnection({iceServers: site.ice});
+  const out = inCtx.createMediaStreamDestination(); gate = new GainNode(inCtx, {gain: 0}); gate.connect(out);
+  pc.addTrack(out.stream.getAudioTracks()[0], out.stream);
+  pc.ontrack = e => { speaker.srcObject = new MediaStream([e.track]); speaker.play().catch(() => {}); };
+  const ch = pc.createDataChannel("rtvi"), rtvi = (type, data) => ch.send(JSON.stringify({label: "rtvi-ai", id: crypto.randomUUID(), type, data}));
+  let alive;
+  const sock = {get readyState() { return ch.readyState === "open" ? 1 : 3; }, send(x) { if (typeof x === "string") { const {t, ...d} = JSON.parse(x); rtvi("client-message", {t, d}); } }};
+  ch.onopen = () => { sock.onopen(); alive = setInterval(() => ch.readyState === "open" && ch.send("ping"), 1000); rtvi("client-ready", {version: "2.0.0", about: {library: "tele-mer-page"}}); };
+  ch.onclose = () => { clearInterval(alive); hangUp(); if (!over || mic) sock.onclose(); };
+  ch.onmessage = e => {
+    let m; try { m = JSON.parse(e.data); } catch { return; }
+    const d = m.data || {}, say = {"user-started-speaking": "hearing", "bot-started-speaking": "speaking", "bot-stopped-speaking": "listening"}[m.type];
+    if (m.type === "server-message") { on(d); if (d.t === "ended") ch.close(); }
+    else if (m.type === "user-transcription") on({t: "partial", text: d.final ? "" : d.text});
+    else if (say && !over) status(say);
+  };
+  pc.onconnectionstatechange = () => { if (pc && pc.connectionState === "failed") ch.close(); };
+  await pc.setLocalDescription();
+  await new Promise(ok => { if (pc.iceGatheringState === "complete") return ok(); pc.onicegatheringstatechange = () => pc.iceGatheringState === "complete" && ok(); setTimeout(ok, 2000); });
+  const r = await fetch("/api/offer", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({sdp: pc.localDescription.sdp, type: "offer", request_data: {language: $("lang").value}})});
+  const answer = await r.json(); if (!r.ok) throw Error(answer.detail || r.status);
+  ws = sock; await pc.setRemoteDescription(answer);
+}
+function hangUp() { if (pc) pc.close(); pc = gate = speaker.srcObject = null; }
 // Automatic gain is off: it turns quiet voices across the room up to the level of yours. What is under the line is
 // sent as silence; the bit just before a loud sound is sent too, so that no first letter is lost.
 let openUntil = 0, before = null, held = false, loud = 0;
@@ -136,6 +169,7 @@ function sound(buf) {
   const pass = !muted && (hold ? held || now < openUntil : now < openUntil);
   const bar = $("meter").firstElementChild; bar.style.width = level + "%"; bar.className = pass ? "on" : "";
   if (ws.readyState !== 1) return;
+  if (gate) { if (pass && level > 5) loud = Math.max(level, loud * 0.98); gate.gain.setTargetAtTime(pass ? Math.min(12, Math.max(1, 10 ** ((75 - loud) * 0.6 / 20))) : 0, inCtx.currentTime, 0.01); return; }
   // A quiet microphone is made louder, but only what passed the line: the room stays silent.
   if (pass && level > 5) loud = Math.max(level, loud * 0.98);
   const gain = loud ? Math.min(12, Math.max(1, 10 ** ((75 - loud) * 0.6 / 20))) : 1;

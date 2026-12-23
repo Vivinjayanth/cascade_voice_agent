@@ -15,12 +15,14 @@ os.environ["SARVAM_URL"] = f"http://127.0.0.1:{PAGE + 1}"
 import aiohttp
 from aiohttp import web
 
+import brain
+import call_log
 import form
 import medicines
 import server
 
-server.CALLS = Path(tempfile.mkdtemp())
-server.api_key = lambda: "test"
+call_log.CALLS = Path(tempfile.mkdtemp())
+call_log.api_key = server.api_key = lambda: "test"
 
 
 # -- the form -------------------------------------------------------------------------------
@@ -369,9 +371,9 @@ def test_a_medicine_brings_up_an_illness_nobody_told_of():
 
 def test_every_line_can_be_said_in_every_language():
     import translate
-    for code, lines in server.TRANSLATED.items():
+    for code, lines in brain.TRANSLATED.items():
         assert not [t for t in translate.wanted(code) if not lines.get(t)], code
-    assert {"en-IN", "hi-IN", "kn-IN"} <= set(server.TRANSLATED)
+    assert {"en-IN", "hi-IN", "kn-IN"} <= set(brain.TRANSLATED)
 
 
 def test_the_language_they_ask_for():
@@ -391,7 +393,7 @@ def test_goodbye_is_checked_before_the_call_ends():
     assert s.next_id() == "Q5" and not s.ended
     s.apply({"act": "stop"}, "Q5", "Stop the call."); s.apply({"a": {"Q5": "yes"}}, "Q5", "Yes.")
     assert s.next_id() == "END"
-    assert server._clean("No, I understand.", True) == "I understand." and server._clean("No problem.", True) == "No problem."
+    assert brain._clean("No, I understand.", True) == "I understand." and brain._clean("No problem.", True) == "No problem."
 
 
 def test_words_from_the_room_are_not_an_illness():
@@ -467,7 +469,7 @@ class Fake:
     """Sarvam, pretended. ``brain`` answers an LLM request: (current question, reply, whole message) -> text."""
 
     def __init__(self):
-        self.brain, self.requests, self.spoken, self.stt, self.slow = None, [], [], None, 0
+        self.brain, self.requests, self.spoken, self.stt, self.slow, self.long, self.voices = None, [], [], None, 0, False, []
 
     async def llm(self, request):
         body = await request.json()
@@ -494,15 +496,18 @@ class Fake:
         ws = web.WebSocketResponse(); await ws.prepare(request); text = ""
         async for m in ws:
             e = json.loads(m.data)
+            if e["type"] == "config":
+                self.voices.append(e["data"].get("language_code") or e["data"].get("target_language_code"))
             if e["type"] == "text":
                 text += e["data"]["text"] + " "
-                await ws.send_json({"type": "audio", "data": {"audio": base64.b64encode(b"\0" * 480).decode()}})
+                await ws.send_json({"type": "audio", "data": {"audio": base64.b64encode(b"\0" * (int(120000 * self.long) * 2 or 480)).decode()}})
             if e["type"] == "flush":
-                self.spoken.append(text.strip()); await ws.send_json({"type": "event", "data": {"event_type": "final"}})
+                self.spoken.append(text.strip()); text = ""; await ws.send_json({"type": "event", "data": {"event_type": "final"}})
         return ws
 
     async def hear(self, request):
         ws = web.WebSocketResponse(); await ws.prepare(request); self.stt = ws; self.asked_of_stt = dict(request.query)
+        await ws.send_json({"event": "session.begin", "request_id": "test"})
         async for _ in ws:
             pass
         return ws
@@ -583,7 +588,7 @@ async def call_whole(fake):
     assert [a["status"] for a in r["conditions"][0]["answers"]].count("done") == 9
     assert not any("{" in t for t in fake.spoken)  # JSON the model wrote among the words is not read aloud
     ids = {t: i for i, t, _ in form.FORM} | {t: f"C1.{n}" for n, (t, _) in enumerate(form.CARDS["Diabetes"][1], 1)}
-    ids |= {server.TRANSLATED["en-IN"][t]: i for t, i in ids.items() if t in server.TRANSLATED["en-IN"]}
+    ids |= {brain.TRANSLATED["en-IN"][t]: i for t, i in ids.items() if t in brain.TRANSLATED["en-IN"]}
     asked = [i for t in fake.spoken for i in [next((v for k, v in ids.items() if t.endswith(k)), None) or (re.findall(r"Asking no(\S+)", t) or [""])[0]] if i and i != "A2" and i != "closing"]
     want = ["A3", "A4", "A5", "A6", "A7", "Q1", "Q2"] + [f"C1.{n}" for n in (1, 2, 3, 4, 7, 8, 9, 10, 11)]
     want += [q for n in range(3, 22) if n != 18 for q in ([f"Q{n}"] + ["Q16a", "Q16b"] * (n == 16))] + ["M1", "M2", "M3", "R1", "D1"]
@@ -594,7 +599,7 @@ async def call_whole(fake):
     assert {p.name for p in folder.iterdir()} == {"log.jsonl", "summary.json", "report.json"}
     log = [json.loads(x) for x in (folder / "log.jsonl").read_text(encoding="utf-8").splitlines()]
     assert sum(x["event"] == "llm" for x in log) == s["api_calls"]["llm"] and all("messages" in x for x in log if x["event"] == "llm")
-    assert (server.CALLS / "calls.csv").exists()
+    assert (call_log.CALLS / "calls.csv").exists()
 
 
 async def call_checks(fake):

@@ -1,0 +1,2 @@
+pipecat-ai[sarvam,webrtc,runner]==1.19.0
+aiohttp>=3.14

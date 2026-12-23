@@ -16,13 +16,22 @@ Tests: `.venv\Scripts\python backend\test_app.py`
     calls/      the logs, on this computer only;  .env  your key, on this computer only
 
 In `backend`: `script.txt` the challenge's questions; `form.py` the rules and what is asked next; `medicines.py` what a medicine is for; `prompts.py` what the model is
-told; `server.py` the call; `test_app.py` tests (no key, no cost).
+told; `brain.py` what to say next; `call_log.py` logs and cost; `reload.py` the restart after a change; `server.py` the call; `test_app.py` tests (no key, no cost).
 
 Logs: `calls/calls.csv` has one line a call. Each call has a folder: `log.jsonl` (every event, prompt, model output and
 timing), `summary.json` (cost, API calls, delays), `report.json` (the medical report). They hold health answers: do not share them.
 
 Noisy room: slide "Ignore sounds quieter than the line" until the bar passes the line only when you speak, or choose
 Microphone > Hold to talk. After a change to the code the server restarts by itself; reload the page.
+
+## The Pipecat version
+The same questions and rules (`form.py`, `brain.py`) on [Pipecat](https://docs.pipecat.ai), the common framework for voice agents: sound goes by WebRTC, and Pipecat
+settles who speaks. Double-click `Start Tele-MER Pipecat.bat` (port 8772; it can run beside the other one). Settings follow Sarvam's production guide for Pipecat.
+
+    backend/agent.py                   the call on Pipecat        backend/test_agent.py    whole calls over WebRTC (no key, no cost)
+    backend/requirements-pipecat.txt   what it needs, in .venv-pipecat
+
+From another network it needs a TURN server: set `ICE_SERVERS` to a JSON list, such as `[{"urls":"turn:...","username":"...","credential":"..."}]`.
 
 ## The questions come from the document
 Nothing that is asked or read out is typed into the code. After a change to the challenge document:

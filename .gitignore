@@ -1,7 +1,7 @@
 .env
 .env.*
 !.env.example
-.venv/
+.venv*/
 calls/
 __pycache__/
 brands.json

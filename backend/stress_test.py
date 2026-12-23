@@ -94,9 +94,11 @@ def dry():
     import asyncio, sys, time
     from pathlib import Path
     import aiohttp
+    import brain
+    import call_log
     import form, server
     sys.stdout.reconfigure(encoding="utf-8")
-    server.CALLS = Path(sys.argv[2])
+    call_log.CALLS = Path(sys.argv[2])
     talk = {k: [s if isinstance(s, str) else s[0] for s in says if s[0] != "["] for _, k, _, says, _, _ in STEPS}
 
     class Quiet:
@@ -106,7 +108,7 @@ def dry():
 
     async def go():
         async with aiohttp.ClientSession() as http:
-            c = server.Call(Quiet(), http, server.api_key(), "")
+            c = server.Call(Quiet(), http, call_log.api_key(), "")
             c.lang = "en-IN"
             c.state.asked("A2")
             c.history = [("Agent", c.words(form.TEXTS["A2"]))]
@@ -125,7 +127,7 @@ def dry():
                     break
                 if nxt == "D1":
                     stream = c.fixed_words("D1", say, turn)
-                text = server._clean("".join([d async for d in server._no_json(stream)]), True)
+                text = brain._clean("".join([d async for d in brain._no_json(stream)]), True)
                 c.state.asked(nxt)
                 c.current = nxt
                 c.history.append(("Agent", text))
