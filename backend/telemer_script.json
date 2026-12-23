@@ -1,0 +1,3215 @@
+{
+  "title": "Tele-MER Script",
+  "version": 1,
+  "language": "en",
+  "sources": ["HACKATHON CHALLENGE.pdf (opening, main questions, closing)", "Tele-MER Master Follow-Up Script & Branching Rules.md.pdf (condition follow-ups)"],
+  "how_to_use": {
+    "order": "Go through sections in order, and the questions in each section in order. Everything the agent says is here.",
+    "follow_ups": "When the applicant has a condition, find it in conditions (match on names) and ask its questions, then go back to the next main question. leads_to lists the conditions a main question usually brings up, but a condition mentioned at any point opens its follow-ups, once. If they say yes without naming a condition, ask which one. For several conditions, finish them one by one.",
+    "universal": "If a condition is not in conditions, ask universal_followups about it. use_universal_for lists the ones a main question names.",
+    "ask_if": "Ask the question only if the answer to the earlier question with that id, in the same questions list, is one of any_of. For multi_choice, one match is enough. If that earlier question was skipped, skip this one too. No ask_if = always ask.",
+    "gender": "applies_to is female or male; without it, the question or condition is for everyone. question_by_gender and options_by_gender replace question and options for that gender. If the gender is not known, use the normal wording and skip nothing.",
+    "types": {
+      "statement": "Read out say; no answer needed.",
+      "yes_no": "Yes or No. Keep any detail they add.",
+      "single_choice": "One of options.",
+      "multi_choice": "One or more of options.",
+      "number": "A number.",
+      "date": "A date; month and year, only a year, or an age is fine.",
+      "text": "Free answer."
+    },
+    "already_answered": "Do not ask again what the applicant has already told; ask only for the missing part. Not knowing is an answer: record it and flag it for review.",
+    "on_answer": "What to do on that answer: end_call (say the text and stop), correct (take the correction, update the record, confirm again) or flag_for_review.",
+    "for_people": "document_ref is the place in the source document. document_text is the original wording where question was reworded to be spoken. added: true means the question is not printed in the documents. Neither needs to be spoken."
+  },
+  "sections": [
+    {
+      "id": "opening",
+      "title": "Opening and Applicant Verification",
+      "questions": [
+        {
+          "id": "introduction",
+          "say": "Hello! I am calling to conduct your Tele-Medical Examination as part of your health insurance application. I will be asking you a series of questions about your health, medical history, treatments and any existing medical conditions. Please provide accurate and complete information.",
+          "type": "statement",
+          "document_ref": "A1"
+        },
+        {
+          "id": "consent",
+          "question": "Please do not conceal any information. Please note that an insurance policy is a legal contract. Do you understand and agree to proceed with the examination?",
+          "type": "yes_no",
+          "document_ref": "A2",
+          "on_answer": {
+            "No": {
+              "action": "end_call",
+              "say": "Thank you for your time. We will stop the examination here, and someone from our team will contact you. Have a good day."
+            }
+          }
+        },
+        {
+          "id": "full_name",
+          "question": "Can you please confirm your full name?",
+          "type": "text",
+          "document_ref": "A3"
+        },
+        {
+          "id": "date_of_birth",
+          "question": "Could you confirm your date of birth?",
+          "type": "date",
+          "document_ref": "A3",
+          "note": "The full date is needed here."
+        },
+        {
+          "id": "gender",
+          "question": "What is your gender?",
+          "type": "single_choice",
+          "options": ["Male", "Female", "Other"],
+          "added": true,
+          "note": "Section 4A of the challenge asks for gender but prints no question."
+        },
+        {
+          "id": "height",
+          "question": "What is your current height, in centimetres or feet and inches?",
+          "type": "text",
+          "document_ref": "A3",
+          "document_text": "What is your current height? (Centimetres or feet and inches.)"
+        },
+        {
+          "id": "weight",
+          "question": "What is your current weight, in kilograms?",
+          "type": "number",
+          "unit": "kg",
+          "document_ref": "A3",
+          "document_text": "What is your current weight? (Kilograms.)"
+        }
+      ]
+    },
+    {
+      "id": "screening",
+      "title": "Primary Medical Screening",
+      "questions": [
+        {
+          "id": "Q1",
+          "question": "Do you have any circulatory disorders such as varicose veins, high cholesterol, deep vein thrombosis (DVT), high blood pressure or hypertension, or venous ulcers?",
+          "type": "yes_no",
+          "topic": "Circulatory Disorders",
+          "leads_to": ["hypertension", "high_cholesterol", "varicose_veins", "deep_vein_thrombosis"],
+          "document_ref": "B1"
+        },
+        {
+          "id": "Q2",
+          "question": "Do you have any glandular or hormonal disorders such as diabetes, thyroid disorders, or other hormonal problems?",
+          "type": "yes_no",
+          "topic": "Glandular Disorders",
+          "leads_to": ["diabetes", "thyroid", "hormonal"],
+          "document_ref": "B2"
+        },
+        {
+          "id": "Q3",
+          "question": "Do you have any breathing or respiratory disorders such as asthma, bronchitis, chronic obstructive pulmonary disease (COPD), or recurrent chest infections?",
+          "type": "yes_no",
+          "topic": "Respiratory Disorders",
+          "leads_to": ["asthma_copd", "chest_infection"],
+          "document_ref": "B3"
+        },
+        {
+          "id": "Q4",
+          "question": "Do you have any ear, nose, throat or eye problems such as hay fever or allergies, tonsillitis, sinusitis, cataracts, eye infections, hearing loss or deafness, or ear infections?",
+          "type": "yes_no",
+          "topic": "Ear, Nose, Throat and Eye Disorders",
+          "leads_to": ["eye_disorder", "tonsillitis_sinusitis", "ear_hearing_hay_fever", "allergy"],
+          "document_ref": "B4"
+        },
+        {
+          "id": "Q5",
+          "question": "Do you have any stomach, intestine, liver, spleen or gallbladder problems such as peptic ulcers, colitis, indigestion or gastritis, irritable bowel syndrome (IBS), Hepatitis, piles, or hernias?",
+          "type": "yes_no",
+          "topic": "Gastrointestinal Disorders",
+          "leads_to": ["peptic_ulcer_gastritis", "piles_hernia", "appendicitis", "gallbladder_liver", "hepatitis"],
+          "document_ref": "B5"
+        },
+        {
+          "id": "Q6",
+          "question": "Have you ever been diagnosed with or treated for any cancer, tumour, growth, cyst or unusual mole?",
+          "type": "yes_no",
+          "topic": "Cancer, Tumours and Growths",
+          "leads_to": ["cancer", "benign_growth"],
+          "document_ref": "B6"
+        },
+        {
+          "id": "Q7",
+          "question": "Do you have any skin problems such as eczema, skin rashes, psoriasis, acne, or other chronic skin conditions?",
+          "type": "yes_no",
+          "topic": "Skin Disorders",
+          "leads_to": ["skin_condition"],
+          "document_ref": "B7"
+        },
+        {
+          "id": "Q8",
+          "question": "Do you have any brain or nervous system disorders such as migraines, frequent or chronic headaches, multiple sclerosis, epilepsy or seizures, nerve pain, fits, or any mental health condition?",
+          "type": "yes_no",
+          "topic": "Brain and Nervous System Disorders",
+          "leads_to": ["migraine_headache", "epilepsy", "mental_health"],
+          "use_universal_for": ["multiple sclerosis", "nerve pain"],
+          "document_ref": "B8"
+        },
+        {
+          "id": "Q9",
+          "question": "Do you have any muscle or skeletal problems such as arthritis, cartilage or ligament problems, back or neck problems, sprains, gout, sciatica, or physical disability?",
+          "type": "yes_no",
+          "topic": "Musculoskeletal Disorders",
+          "leads_to": ["fracture_accident", "back_neck", "arthritis_gout"],
+          "use_universal_for": ["physical disability"],
+          "document_ref": "B9"
+        },
+        {
+          "id": "Q10",
+          "question": "Have you ever had any major accidents, injuries or fractures that required medical treatment?",
+          "type": "yes_no",
+          "topic": "History of Accidents",
+          "leads_to": ["fracture_accident", "back_neck"],
+          "document_ref": "B10"
+        },
+        {
+          "id": "Q11",
+          "question": "Do you have any urinary problems such as kidney problems, bladder problems, prostate problems, kidney or urinary stones, urinary tract infections, incontinence, or cystitis?",
+          "type": "yes_no",
+          "topic": "Urinary Disorders",
+          "leads_to": ["kidney_stones", "kidney_prostate_uti"],
+          "use_universal_for": ["bladder problems", "incontinence"],
+          "document_ref": "B11"
+        },
+        {
+          "id": "Q12",
+          "question": "Do you have any blood disorders such as anaemia, abnormal blood test results, HIV/AIDS, leukaemia, or other blood-related conditions?",
+          "type": "yes_no",
+          "topic": "Blood Disorders",
+          "leads_to": ["cancer", "anaemia"],
+          "use_universal_for": ["HIV/AIDS", "other blood-related conditions"],
+          "document_ref": "B12"
+        },
+        {
+          "id": "Q13",
+          "question": "Do you have any dental problems such as wisdom tooth problems, dental abscesses, gingivitis, or other dental conditions requiring treatment?",
+          "type": "yes_no",
+          "topic": "Dental Disorders",
+          "leads_to": ["dental"],
+          "use_universal_for": ["other dental conditions"],
+          "document_ref": "B13"
+        },
+        {
+          "id": "Q14",
+          "question": "Do you have any allergies of any nature, including food allergies, drug allergies, dust allergies, skin allergies, or seasonal allergies?",
+          "type": "yes_no",
+          "topic": "Allergies",
+          "leads_to": ["allergy"],
+          "document_ref": "B14"
+        },
+        {
+          "id": "Q15",
+          "question": "Are you currently experiencing any unexplained or undiagnosed symptoms such as chest pain, unusual fatigue, abnormal or sudden weight loss or gain, dizziness, joint pain, changes in bowel habits, shortness of breath, abdominal pain, or rectal bleeding?",
+          "type": "yes_no",
+          "topic": "Undiagnosed Symptoms",
+          "leads_to": [],
+          "use_universal_for": ["any symptom without a diagnosis"],
+          "note": "Record the symptom in the applicant's words and flag it for human review. Never suggest a diagnosis.",
+          "document_ref": "B15"
+        },
+        {
+          "id": "Q16",
+          "question": "Are you or any prospective member proposed to be insured currently taking any medicines, whether prescribed by a doctor or otherwise?",
+          "type": "yes_no",
+          "topic": "Current Medication",
+          "document_ref": "B16"
+        },
+        {
+          "id": "Q16_details",
+          "question": "What is the name, dosage and frequency of each medicine?",
+          "type": "text",
+          "ask_if": {
+            "question": "Q16",
+            "any_of": ["Yes"]
+          },
+          "added": true
+        },
+        {
+          "id": "Q16_reason",
+          "question": "What condition is each medicine for?",
+          "type": "text",
+          "ask_if": {
+            "question": "Q16",
+            "any_of": ["Yes"]
+          },
+          "added": true,
+          "note": "A condition named here opens its own follow-ups if they have not been asked yet."
+        },
+        {
+          "id": "Q17",
+          "question": "Has anyone proposed to be insured ever had any of the following: joint replacement surgery, heart conditions, major surgery, hospitalization, or stroke?",
+          "type": "yes_no",
+          "topic": "Major Medical History",
+          "leads_to": ["heart", "stroke"],
+          "use_universal_for": ["joint replacement surgery", "major surgery", "hospitalization"],
+          "document_ref": "B17"
+        },
+        {
+          "id": "Q18",
+          "question": "Have you ever consulted a gynaecologist or undergone any investigation or treatment for gynaecological conditions such as fibroids, ovarian cysts, breast-related conditions, uterine or cervical conditions, or ovarian diseases?",
+          "type": "yes_no",
+          "topic": "Gynaecological and Pregnancy History",
+          "applies_to": "female",
+          "leads_to": ["gynaecological"],
+          "use_universal_for": ["uterine or cervical conditions", "ovarian diseases"],
+          "document_ref": "B18"
+        },
+        {
+          "id": "Q18_pregnant",
+          "question": "Are you currently pregnant?",
+          "type": "yes_no",
+          "topic": "Gynaecological and Pregnancy History",
+          "applies_to": "female",
+          "leads_to": ["pregnancy"],
+          "document_ref": "B18",
+          "document_text": "Are you currently pregnant? If yes, please provide the duration of pregnancy and details of any complications."
+        },
+        {
+          "id": "Q19",
+          "question": "Have you ever been diagnosed with or treated for any of the following infections: Tuberculosis (TB), Leprosy, COVID-19, Hepatitis A, B, C, D or E, or other significant infectious diseases?",
+          "type": "yes_no",
+          "topic": "History of Infections",
+          "leads_to": ["tuberculosis", "fever_covid_dengue_typhoid", "hepatitis"],
+          "use_universal_for": ["leprosy", "other significant infectious diseases"],
+          "document_ref": "B19"
+        },
+        {
+          "id": "Q20",
+          "question": "Do you have any history of addiction or abuse involving alcohol, tobacco or smoking, narcotics, recreational drugs, or other addictive substances?",
+          "type": "yes_no",
+          "topic": "Addiction and Substance Abuse",
+          "leads_to": ["tobacco", "alcohol_substances"],
+          "document_ref": "B20"
+        },
+        {
+          "id": "Q21",
+          "question": "Is there any other information relating to your health that we have not covered through the questions asked so far?",
+          "type": "yes_no",
+          "topic": "Additional Medical Information",
+          "document_ref": "B21"
+        },
+        {
+          "id": "Q21_details",
+          "question": "Please describe the condition or health-related information in detail.",
+          "type": "text",
+          "ask_if": {
+            "question": "Q21",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "B21",
+          "document_text": "If YES, ask the applicant to describe the condition or health-related information in detail."
+        }
+      ]
+    },
+    {
+      "id": "additional",
+      "title": "Additional Medication and Medical Information",
+      "questions": [
+        {
+          "id": "other_medicines",
+          "question": "Are you currently taking any medicines that we have not discussed?",
+          "type": "yes_no",
+          "document_ref": "7.1"
+        },
+        {
+          "id": "other_medicines_details",
+          "question": "Please provide the name, dosage and frequency of each medication.",
+          "type": "text",
+          "ask_if": {
+            "question": "other_medicines",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "7.2"
+        },
+        {
+          "id": "pending_treatment",
+          "question": "Is there any medical treatment or investigation currently pending?",
+          "type": "yes_no",
+          "document_ref": "7.3"
+        },
+        {
+          "id": "pending_treatment_details",
+          "question": "What treatment or investigation is pending?",
+          "type": "text",
+          "ask_if": {
+            "question": "pending_treatment",
+            "any_of": ["Yes"]
+          },
+          "added": true
+        },
+        {
+          "id": "other_information",
+          "question": "Is there any other health-related information that you would like to disclose?",
+          "type": "yes_no",
+          "document_ref": "7.4"
+        },
+        {
+          "id": "other_information_details",
+          "question": "Please tell me about it.",
+          "type": "text",
+          "ask_if": {
+            "question": "other_information",
+            "any_of": ["Yes"]
+          },
+          "added": true
+        }
+      ]
+    },
+    {
+      "id": "closing",
+      "title": "Review, Declaration and Closing",
+      "questions": [
+        {
+          "id": "review",
+          "say": "Thank you for providing the information. I would now like to confirm the medical details captured during this examination.",
+          "type": "statement",
+          "document_ref": "8A",
+          "then_summarize": ["Medical conditions disclosed", "Diagnosis dates", "Treatment and medication details", "Hospitalization and surgery history", "Test and investigation details", "Current status and complications", "Any other relevant medical information"]
+        },
+        {
+          "id": "review_correct",
+          "question": "Is all the information I have summarized correct? Would you like to correct or add anything?",
+          "type": "yes_no",
+          "document_ref": "8A",
+          "on_answer": {
+            "No": {
+              "action": "correct"
+            }
+          },
+          "note": "Two questions in one: 'yes' can mean 'yes, correct' or 'yes, I want to add something'. If it is not clear, ask."
+        },
+        {
+          "id": "declaration",
+          "question": "You declare that you have fully understood the questions asked during this examination and have provided complete, true and accurate information to the best of your knowledge. Do you agree with this declaration?",
+          "type": "yes_no",
+          "document_ref": "8B",
+          "on_answer": {
+            "No": {
+              "action": "flag_for_review"
+            }
+          }
+        },
+        {
+          "id": "goodbye",
+          "say": "Thank you for taking the time to complete your medical examination. The information provided will be used by the insurance company to process your application. Have a good day.",
+          "type": "statement",
+          "document_ref": "8C"
+        }
+      ]
+    }
+  ],
+  "universal_followups": {
+    "title": "Universal Baseline Follow-Ups",
+    "document_ref": "0",
+    "questions": [
+      {
+        "id": "diagnosed",
+        "question": "When were you first diagnosed with this condition?",
+        "type": "date",
+        "document_ref": "Q1",
+        "document_text": "When were you first diagnosed with this condition? (Month/Year or since age)"
+      },
+      {
+        "id": "care",
+        "question": "Were you treated as an inpatient, that is hospitalized, or as an outpatient (OPD)?",
+        "type": "single_choice",
+        "options": ["Inpatient", "Outpatient"],
+        "document_ref": "Q2",
+        "document_text": "Were you treated as an Inpatient (Hospitalized) or Outpatient (OPD)?"
+      },
+      {
+        "id": "inpatient_days",
+        "question": "How many days were you hospitalized?",
+        "type": "number",
+        "ask_if": {
+          "question": "care",
+          "any_of": ["Inpatient"]
+        },
+        "document_ref": "Q2"
+      },
+      {
+        "id": "outpatient_treatment",
+        "question": "What treatment was given on an outpatient basis?",
+        "type": "text",
+        "ask_if": {
+          "question": "care",
+          "any_of": ["Outpatient"]
+        },
+        "document_ref": "Q2"
+      },
+      {
+        "id": "surgery",
+        "question": "Was any surgery or procedure performed?",
+        "type": "yes_no",
+        "document_ref": "Q3"
+      },
+      {
+        "id": "surgery_details",
+        "question": "What was the name of the procedure and the date it was performed?",
+        "type": "text",
+        "ask_if": {
+          "question": "surgery",
+          "any_of": ["Yes"]
+        },
+        "document_ref": "Q3"
+      },
+      {
+        "id": "medicines",
+        "question": "What medications are you currently taking? Please tell me the name, dosage and frequency.",
+        "type": "text",
+        "document_ref": "Q4",
+        "document_text": "What medications are you currently taking? (Name, dosage, frequency)"
+      },
+      {
+        "id": "last_consultation",
+        "question": "When was your last doctor consultation, and were any tests or investigations done?",
+        "type": "text",
+        "document_ref": "Q5"
+      },
+      {
+        "id": "status",
+        "question": "What is the current status: completely resolved, under control on medication, or ongoing?",
+        "type": "single_choice",
+        "options": ["Completely resolved", "Under control on medication", "Ongoing"],
+        "document_ref": "Q6",
+        "document_text": "What is the current status? (Completely resolved / Under control on medication / Ongoing)"
+      },
+      {
+        "id": "complications",
+        "question": "Have there been any complications or recurrences?",
+        "type": "text",
+        "document_ref": "Q7"
+      }
+    ]
+  },
+  "conditions": [
+    {
+      "id": "hypertension",
+      "title": "Hypertension (High Blood Pressure)",
+      "names": ["high blood pressure", "hypertension", "BP"],
+      "category": "Circulatory Disorders",
+      "icd10": ["I10", "I11"],
+      "document_ref": "1.1",
+      "questions": [
+        {
+          "id": "diagnosed",
+          "question": "What was your date of diagnosis?",
+          "type": "date",
+          "document_ref": "Q1"
+        },
+        {
+          "id": "bp_at_diagnosis",
+          "question": "What were your blood pressure readings at the time of diagnosis?",
+          "type": "text",
+          "document_ref": "Q2"
+        },
+        {
+          "id": "bp_latest",
+          "question": "What is your most recent blood pressure reading?",
+          "type": "text",
+          "document_ref": "Q3"
+        },
+        {
+          "id": "on_medication",
+          "question": "Are you taking regular medication?",
+          "type": "yes_no",
+          "document_ref": "Q4"
+        },
+        {
+          "id": "medicines",
+          "question": "What are the names, dosages, and frequency of your medicines?",
+          "type": "text",
+          "ask_if": {
+            "question": "on_medication",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q4"
+        },
+        {
+          "id": "without_medication",
+          "question": "Are you managing it with lifestyle and diet only, or did a doctor advise stopping medication?",
+          "type": "single_choice",
+          "options": ["Lifestyle and diet only", "Doctor advised stopping medication"],
+          "ask_if": {
+            "question": "on_medication",
+            "any_of": ["No"]
+          },
+          "document_ref": "Q4"
+        },
+        {
+          "id": "hospitalized",
+          "question": "Were you ever hospitalized for high blood pressure or a hypertensive crisis?",
+          "type": "yes_no",
+          "document_ref": "Q5"
+        },
+        {
+          "id": "hospital_details",
+          "question": "When, and for how many days were you hospitalized?",
+          "type": "text",
+          "ask_if": {
+            "question": "hospitalized",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q5"
+        },
+        {
+          "id": "complications",
+          "question": "Have you had any heart, kidney, or eye complications related to blood pressure?",
+          "type": "text",
+          "document_ref": "Q6"
+        },
+        {
+          "id": "last_consultation",
+          "question": "When was your last consultation date?",
+          "type": "date",
+          "document_ref": "Q7"
+        },
+        {
+          "id": "controlled",
+          "question": "Is your blood pressure well controlled now?",
+          "type": "yes_no",
+          "document_ref": "Q8"
+        }
+      ]
+    },
+    {
+      "id": "high_cholesterol",
+      "title": "High Cholesterol (Dyslipidemia)",
+      "names": ["high cholesterol", "dyslipidemia", "triglycerides"],
+      "category": "Circulatory Disorders",
+      "icd10": ["E78"],
+      "document_ref": "1.2",
+      "questions": [
+        {
+          "id": "diagnosed",
+          "question": "What was your date of diagnosis?",
+          "type": "date",
+          "document_ref": "Q1"
+        },
+        {
+          "id": "levels",
+          "question": "What were your cholesterol and triglyceride levels at diagnosis, and what were your latest readings?",
+          "type": "text",
+          "document_ref": "Q2",
+          "document_text": "What were your cholesterol/triglyceride levels at diagnosis, and what were your latest readings?"
+        },
+        {
+          "id": "on_medication",
+          "question": "Are you taking any medication, such as statins?",
+          "type": "yes_no",
+          "document_ref": "Q3",
+          "document_text": "Are you taking any medication (e.g., statins)?"
+        },
+        {
+          "id": "medicines",
+          "question": "What is the name and dosage of the medication?",
+          "type": "text",
+          "ask_if": {
+            "question": "on_medication",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q3"
+        },
+        {
+          "id": "diet_exercise_only",
+          "question": "Are you managing it with diet and exercise only?",
+          "type": "yes_no",
+          "ask_if": {
+            "question": "on_medication",
+            "any_of": ["No"]
+          },
+          "document_ref": "Q3"
+        },
+        {
+          "id": "last_test_and_consultation",
+          "question": "When was your last lipid profile test and doctor consultation?",
+          "type": "text",
+          "document_ref": "Q4"
+        },
+        {
+          "id": "complications",
+          "question": "Do you have any associated heart or blood vessel issues?",
+          "type": "text",
+          "document_ref": "Q5"
+        }
+      ]
+    },
+    {
+      "id": "varicose_veins",
+      "title": "Varicose Veins / Venous Ulcers",
+      "names": ["varicose veins", "venous ulcers"],
+      "category": "Circulatory Disorders",
+      "icd10": ["I83"],
+      "document_ref": "1.3",
+      "questions": [
+        {
+          "id": "diagnosed",
+          "question": "What was your date of diagnosis?",
+          "type": "date",
+          "document_ref": "Q1"
+        },
+        {
+          "id": "leg",
+          "question": "Which leg is affected: left, right or both?",
+          "type": "single_choice",
+          "options": ["Left", "Right", "Both"],
+          "document_ref": "Q2",
+          "document_text": "Which leg is affected? (Left / Right / Both)"
+        },
+        {
+          "id": "sores",
+          "question": "Are there any open sores, skin discoloration, or venous ulcers?",
+          "type": "text",
+          "document_ref": "Q3"
+        },
+        {
+          "id": "treatment",
+          "question": "Was the treatment surgical or non-surgical?",
+          "type": "single_choice",
+          "options": ["Surgical", "Non-Surgical"],
+          "document_ref": "Q4",
+          "document_text": "Was the treatment Surgical or Non-Surgical?"
+        },
+        {
+          "id": "procedure",
+          "question": "What was the name of the procedure, such as laser or stripping, and the date?",
+          "type": "text",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Surgical"]
+          },
+          "document_ref": "Q4",
+          "document_text": "What was the name of the procedure (e.g., laser, stripping) and date?"
+        },
+        {
+          "id": "hospital_days",
+          "question": "How many days were you hospitalized?",
+          "type": "number",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Surgical"]
+          },
+          "document_ref": "Q4"
+        },
+        {
+          "id": "recurred",
+          "question": "Have the veins recurred after surgery?",
+          "type": "yes_no",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Surgical"]
+          },
+          "document_ref": "Q4"
+        },
+        {
+          "id": "stockings_or_medicines",
+          "question": "Are you using compression stockings or taking any medications?",
+          "type": "text",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Non-Surgical"]
+          },
+          "document_ref": "Q4"
+        },
+        {
+          "id": "status_and_consultation",
+          "question": "What is the current status and last consultation date?",
+          "type": "text",
+          "document_ref": "Q5"
+        }
+      ]
+    },
+    {
+      "id": "deep_vein_thrombosis",
+      "title": "Deep Vein Thrombosis (DVT)",
+      "names": ["deep vein thrombosis", "DVT", "clot in the leg"],
+      "category": "Circulatory Disorders",
+      "icd10": ["I82.4"],
+      "document_ref": "1.4",
+      "questions": [
+        {
+          "id": "diagnosed_and_site",
+          "question": "What was your date of diagnosis, and which limb or site was affected, left or right?",
+          "type": "text",
+          "document_ref": "Q1",
+          "document_text": "What was your date of diagnosis, and which limb/site was affected? (Left / Right)"
+        },
+        {
+          "id": "trigger",
+          "question": "What triggered it: surgery, long travel, prolonged bed rest, something else, or unknown?",
+          "type": "text",
+          "document_ref": "Q2",
+          "document_text": "What triggered it? (e.g., surgery, long travel, prolonged bed rest, unknown)"
+        },
+        {
+          "id": "hospitalized",
+          "question": "Were you hospitalized?",
+          "type": "yes_no",
+          "document_ref": "Q3"
+        },
+        {
+          "id": "hospital_days",
+          "question": "For how many days?",
+          "type": "number",
+          "ask_if": {
+            "question": "hospitalized",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q3"
+        },
+        {
+          "id": "blood_thinners",
+          "question": "Were you put on blood thinners (anticoagulants)?",
+          "type": "yes_no",
+          "document_ref": "Q4"
+        },
+        {
+          "id": "thinner_details",
+          "question": "What is the name and dosage?",
+          "type": "text",
+          "ask_if": {
+            "question": "blood_thinners",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q4"
+        },
+        {
+          "id": "thinner_now",
+          "question": "Are you still taking them, or have you stopped?",
+          "type": "single_choice",
+          "options": ["Still taking", "Stopped"],
+          "ask_if": {
+            "question": "blood_thinners",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q4",
+          "document_text": "Are you still taking them, or have you stopped? (If stopped: When did you stop?)"
+        },
+        {
+          "id": "thinner_stopped",
+          "question": "When did you stop?",
+          "type": "date",
+          "ask_if": {
+            "question": "thinner_now",
+            "any_of": ["Stopped"]
+          },
+          "document_ref": "Q4",
+          "document_text": "Are you still taking them, or have you stopped? (If stopped: When did you stop?)"
+        },
+        {
+          "id": "procedure",
+          "question": "Was any procedure done, such as an IVC filter or thrombectomy?",
+          "type": "text",
+          "document_ref": "Q5",
+          "document_text": "Was any procedure done (e.g., IVC filter, thrombectomy)?"
+        },
+        {
+          "id": "pulmonary_embolism",
+          "question": "Did it ever lead to a pulmonary embolism, a clot in the lungs?",
+          "type": "yes_no",
+          "document_ref": "Q6",
+          "document_text": "Did it ever lead to a pulmonary embolism (clot in the lungs)?"
+        },
+        {
+          "id": "consultation_doppler_status",
+          "question": "When was your last consultation date, what did the repeat Doppler scan show, and what is the current status?",
+          "type": "text",
+          "document_ref": "Q7"
+        }
+      ]
+    },
+    {
+      "id": "diabetes",
+      "title": "Diabetes Mellitus",
+      "names": ["diabetes", "high blood sugar", "sugar"],
+      "category": "Glandular Disorders",
+      "icd10": ["E10", "E11", "O24"],
+      "document_ref": "2.1",
+      "questions": [
+        {
+          "id": "type_and_diagnosed",
+          "question": "What specific type of diabetes do you have, Type 1, Type 2 or gestational, and what was your date of diagnosis?",
+          "type": "text",
+          "question_by_gender": {
+            "male": "What specific type of diabetes do you have, Type 1 or Type 2, and what was your date of diagnosis?"
+          },
+          "document_ref": "Q1",
+          "document_text": "What specific type of diabetes do you have (Type 1 / Type 2 / Gestational), and what was your date of diagnosis?"
+        },
+        {
+          "id": "management",
+          "question": "How are you managing it: diet and exercise only, oral tablets, or insulin?",
+          "type": "multi_choice",
+          "options": ["Diet & Exercise only", "Oral Tablets", "Insulin"],
+          "document_ref": "Q2",
+          "document_text": "How are you managing it: Diet & Exercise only, Oral Tablets, or Insulin?"
+        },
+        {
+          "id": "tablets",
+          "question": "What are the names of the tablets, dosage, and frequency?",
+          "type": "text",
+          "ask_if": {
+            "question": "management",
+            "any_of": ["Oral Tablets"]
+          },
+          "document_ref": "Q2"
+        },
+        {
+          "id": "insulin",
+          "question": "What type of insulin, how many units per day, and how many times a day?",
+          "type": "text",
+          "ask_if": {
+            "question": "management",
+            "any_of": ["Insulin"]
+          },
+          "document_ref": "Q2"
+        },
+        {
+          "id": "low_sugar_episode",
+          "question": "Have you ever had a severe low-sugar episode (hypoglycemia)?",
+          "type": "yes_no",
+          "ask_if": {
+            "question": "management",
+            "any_of": ["Insulin"]
+          },
+          "document_ref": "Q2"
+        },
+        {
+          "id": "monitoring",
+          "question": "How frequently do you monitor your blood sugar?",
+          "type": "text",
+          "ask_if": {
+            "question": "management",
+            "any_of": ["Diet & Exercise only"]
+          },
+          "document_ref": "Q2"
+        },
+        {
+          "id": "sugar_readings",
+          "question": "What were your latest HbA1c, fasting blood sugar, and post-meal blood sugar readings?",
+          "type": "text",
+          "document_ref": "Q3"
+        },
+        {
+          "id": "hospitalized",
+          "question": "Have you ever been hospitalized for high or low blood sugar?",
+          "type": "yes_no",
+          "document_ref": "Q4",
+          "document_text": "Have you ever been hospitalized for high or low blood sugar (DKA / hypoglycemia)?"
+        },
+        {
+          "id": "hospital_details",
+          "question": "When, and for how many days?",
+          "type": "text",
+          "ask_if": {
+            "question": "hospitalized",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q4"
+        },
+        {
+          "id": "complications",
+          "question": "Have you had any complications affecting the eyes, kidneys, nerves, or feet?",
+          "type": "text",
+          "document_ref": "Q5",
+          "document_text": "Have you had any complications affecting the eyes (retinopathy), kidneys (nephropathy), nerves (neuropathy), or feet?"
+        },
+        {
+          "id": "last_consultation",
+          "question": "When was your last consultation date?",
+          "type": "date",
+          "document_ref": "Q6"
+        }
+      ]
+    },
+    {
+      "id": "thyroid",
+      "title": "Thyroid Disorder",
+      "names": ["thyroid", "hypothyroid", "hyperthyroid", "goiter", "thyroid nodule"],
+      "category": "Glandular Disorders",
+      "icd10": ["E03", "E04", "E05"],
+      "document_ref": "2.2",
+      "questions": [
+        {
+          "id": "thyroid_condition",
+          "question": "What is the specific thyroid condition: hypothyroid, hyperthyroid, nodule or goiter?",
+          "type": "single_choice",
+          "options": ["Hypothyroid", "Hyperthyroid", "Nodule", "Goiter"],
+          "document_ref": "Q1",
+          "document_text": "What is the specific thyroid condition? (Hypothyroid / Hyperthyroid / Nodule / Goiter)"
+        },
+        {
+          "id": "diagnosed",
+          "question": "What was your date of diagnosis?",
+          "type": "date",
+          "document_ref": "Q2"
+        },
+        {
+          "id": "treatment",
+          "question": "How is it being treated: daily medication, surgery, or radioactive iodine?",
+          "type": "multi_choice",
+          "options": ["Daily Medication", "Surgery", "Radioactive Iodine"],
+          "document_ref": "Q3",
+          "document_text": "How is it being treated? (Daily Medication, Surgery, or Radioactive Iodine)"
+        },
+        {
+          "id": "medicines",
+          "question": "What is the name and dosage of the medicine, for example thyroxine in micrograms?",
+          "type": "text",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Daily Medication"]
+          },
+          "document_ref": "Q3",
+          "document_text": "What is the name and dosage (e.g., Thyroxine mcg)?"
+        },
+        {
+          "id": "surgery_details",
+          "question": "What surgery was done, such as thyroidectomy, on what date, and how many days were you hospitalized?",
+          "type": "text",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Surgery"]
+          },
+          "document_ref": "Q3",
+          "document_text": "What surgery was done (e.g., thyroidectomy), date, and how many days were you hospitalized?"
+        },
+        {
+          "id": "iodine_completed",
+          "question": "When was it completed?",
+          "type": "date",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Radioactive Iodine"]
+          },
+          "document_ref": "Q3"
+        },
+        {
+          "id": "last_test",
+          "question": "When was your last TSH or thyroid profile test, and were the results normal?",
+          "type": "text",
+          "document_ref": "Q4",
+          "document_text": "When was your last TSH / thyroid profile test, and were the results normal?"
+        },
+        {
+          "id": "consultation_and_status",
+          "question": "When was your last consultation date, and what is the current status?",
+          "type": "text",
+          "document_ref": "Q5"
+        }
+      ]
+    },
+    {
+      "id": "hormonal",
+      "title": "Hormonal Problems (PCOS/PCOD, Adrenal, Pituitary)",
+      "names": ["hormonal problem", "PCOS", "PCOD", "adrenal", "pituitary"],
+      "category": "Glandular Disorders",
+      "icd10": ["E28.2", "E34"],
+      "document_ref": "2.3",
+      "questions": [
+        {
+          "id": "condition_and_diagnosed",
+          "question": "What is the exact hormonal condition, and what was the date of diagnosis?",
+          "type": "text",
+          "document_ref": "Q1"
+        },
+        {
+          "id": "symptoms",
+          "question": "What symptoms led to the diagnosis, for example irregular periods or weight gain?",
+          "type": "text",
+          "question_by_gender": {
+            "male": "What symptoms led to the diagnosis, for example weight gain?"
+          },
+          "document_ref": "Q2",
+          "document_text": "What symptoms led to the diagnosis? (e.g., irregular periods, weight gain)"
+        },
+        {
+          "id": "on_medication",
+          "question": "Are you taking any hormonal medication or birth control pills?",
+          "type": "yes_no",
+          "question_by_gender": {
+            "male": "Are you taking any hormonal medication?"
+          },
+          "document_ref": "Q3"
+        },
+        {
+          "id": "medicines",
+          "question": "What is the name, dosage, and duration?",
+          "type": "text",
+          "ask_if": {
+            "question": "on_medication",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q3"
+        },
+        {
+          "id": "scans_or_surgeries",
+          "question": "Were any scans, such as ultrasound, or surgeries performed?",
+          "type": "text",
+          "document_ref": "Q4",
+          "document_text": "Were any scans (e.g., ultrasound) or surgeries performed?"
+        },
+        {
+          "id": "consultation_and_status",
+          "question": "When was your last consultation date, and what is the current status?",
+          "type": "text",
+          "document_ref": "Q5"
+        }
+      ]
+    },
+    {
+      "id": "asthma_copd",
+      "title": "Asthma / Chronic Bronchitis / COPD",
+      "names": ["asthma", "bronchitis", "chronic bronchitis", "COPD"],
+      "category": "Breathing or Respiratory Disorders",
+      "icd10": ["J42", "J44", "J45"],
+      "document_ref": "3.1",
+      "questions": [
+        {
+          "id": "condition_and_diagnosed",
+          "question": "What is the specific condition, and what was the date of diagnosis?",
+          "type": "text",
+          "document_ref": "Q1"
+        },
+        {
+          "id": "frequency",
+          "question": "How frequent are your attacks or flare-ups: daily, weekly, seasonal or rare?",
+          "type": "single_choice",
+          "options": ["Daily", "Weekly", "Seasonal", "Rare"],
+          "document_ref": "Q2",
+          "document_text": "How frequent are your attacks or flare-ups? (Daily / Weekly / Seasonal / Rare)"
+        },
+        {
+          "id": "trigger",
+          "question": "What triggers it, for example dust, cold weather or exercise?",
+          "type": "text",
+          "document_ref": "Q3",
+          "document_text": "What triggers it? (e.g., dust, cold weather, exercise)"
+        },
+        {
+          "id": "on_medication",
+          "question": "Are you using an inhaler, nebulizer, or oral steroids or tablets?",
+          "type": "yes_no",
+          "document_ref": "Q4",
+          "document_text": "Are you using an inhaler, nebulizer, or oral steroids/tablets?"
+        },
+        {
+          "id": "medicines",
+          "question": "What are the names and how frequently do you use them?",
+          "type": "text",
+          "ask_if": {
+            "question": "on_medication",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q4"
+        },
+        {
+          "id": "hospitalized",
+          "question": "Have you ever been hospitalized or required ER or ICU admission for breathing difficulty?",
+          "type": "yes_no",
+          "document_ref": "Q5",
+          "document_text": "Have you ever been hospitalized or required ER/ICU admission for breathing difficulty?"
+        },
+        {
+          "id": "hospital_details",
+          "question": "On what date, how long was the stay, and did you require oxygen or ventilator support?",
+          "type": "text",
+          "ask_if": {
+            "question": "hospitalized",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q5",
+          "document_text": "Date, duration of stay, and did you require oxygen or ventilator support?"
+        },
+        {
+          "id": "last_episode_and_consultation",
+          "question": "When was the last episode and last consultation date?",
+          "type": "text",
+          "document_ref": "Q6"
+        },
+        {
+          "id": "status",
+          "question": "What is the current status?",
+          "type": "text",
+          "document_ref": "Q7"
+        }
+      ]
+    },
+    {
+      "id": "chest_infection",
+      "title": "Chest Infections / Pneumonia / Pleural Effusion",
+      "names": ["chest infection", "pneumonia", "pleural effusion"],
+      "category": "Breathing or Respiratory Disorders",
+      "icd10": ["J18", "J20", "J90"],
+      "document_ref": "3.2",
+      "questions": [
+        {
+          "id": "diagnosis_and_date",
+          "question": "What was the exact diagnosis and date of episode?",
+          "type": "text",
+          "document_ref": "Q1"
+        },
+        {
+          "id": "care",
+          "question": "Were you treated as an inpatient, that is hospitalized, or as an outpatient (OPD)?",
+          "type": "single_choice",
+          "options": ["Inpatient", "Outpatient"],
+          "document_ref": "Q2",
+          "document_text": "Were you treated as an Inpatient (Hospitalized) or Outpatient (OPD)?"
+        },
+        {
+          "id": "inpatient_days",
+          "question": "How many days were you hospitalized?",
+          "type": "number",
+          "ask_if": {
+            "question": "care",
+            "any_of": ["Inpatient"]
+          },
+          "document_ref": "Q2"
+        },
+        {
+          "id": "icu_oxygen_drainage",
+          "question": "Did you require ICU admission, oxygen support, ventilator, or fluid drainage?",
+          "type": "text",
+          "ask_if": {
+            "question": "care",
+            "any_of": ["Inpatient"]
+          },
+          "document_ref": "Q2"
+        },
+        {
+          "id": "outpatient_medicines",
+          "question": "What medications or antibiotics were prescribed, and for how many days?",
+          "type": "text",
+          "ask_if": {
+            "question": "care",
+            "any_of": ["Outpatient"]
+          },
+          "document_ref": "Q2",
+          "document_text": "What medications/antibiotics were prescribed, and for how many days?"
+        },
+        {
+          "id": "repeats_or_scarring",
+          "question": "Have there been any repeat chest infections or lung scarring?",
+          "type": "text",
+          "document_ref": "Q3"
+        },
+        {
+          "id": "status",
+          "question": "What is the current status: completely recovered or ongoing?",
+          "type": "single_choice",
+          "options": ["Completely recovered", "Ongoing"],
+          "document_ref": "Q4",
+          "document_text": "What is the current status? (Completely recovered / Ongoing)"
+        }
+      ]
+    },
+    {
+      "id": "eye_disorder",
+      "title": "Cataracts / Glaucoma / Eye Disorders",
+      "names": ["cataract", "glaucoma", "eye infection", "eye disorder"],
+      "category": "Ear, Nose, Throat (ENT) or Eye Problems",
+      "icd10": ["H25", "H40", "H52"],
+      "document_ref": "4.1",
+      "questions": [
+        {
+          "id": "condition_and_eye",
+          "question": "What is the specific eye condition, and which eye is affected: left, right or both?",
+          "type": "text",
+          "document_ref": "Q1",
+          "document_text": "What is the specific eye condition, and which eye is affected? (Left / Right / Both)"
+        },
+        {
+          "id": "diagnosed",
+          "question": "What was the date of diagnosis?",
+          "type": "date",
+          "document_ref": "Q2"
+        },
+        {
+          "id": "surgery",
+          "question": "Was any surgery performed, such as cataract extraction with lens implant, or LASIK?",
+          "type": "yes_no",
+          "document_ref": "Q3",
+          "document_text": "Was any surgery performed (e.g., cataract extraction with lens implant, LASIK)?"
+        },
+        {
+          "id": "surgery_details",
+          "question": "What was the date of surgery, and were there any complications?",
+          "type": "text",
+          "ask_if": {
+            "question": "surgery",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q3"
+        },
+        {
+          "id": "on_medication",
+          "question": "Are you using any regular eye drops or medications?",
+          "type": "yes_no",
+          "document_ref": "Q4",
+          "document_text": "Are you using any regular eye drops or medications? (If yes: Name)"
+        },
+        {
+          "id": "medicines",
+          "question": "What are their names?",
+          "type": "text",
+          "ask_if": {
+            "question": "on_medication",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q4",
+          "document_text": "Are you using any regular eye drops or medications? (If yes: Name)"
+        },
+        {
+          "id": "consultation_and_vision",
+          "question": "When was your last consultation date, and what is your current vision status?",
+          "type": "text",
+          "document_ref": "Q5"
+        }
+      ]
+    },
+    {
+      "id": "tonsillitis_sinusitis",
+      "title": "Tonsillitis / Sinusitis / DNS (Deviated Nasal Septum)",
+      "names": ["tonsillitis", "sinusitis", "deviated nasal septum", "DNS"],
+      "category": "Ear, Nose, Throat (ENT) or Eye Problems",
+      "icd10": ["J32", "J34.2", "J35"],
+      "document_ref": "4.2",
+      "questions": [
+        {
+          "id": "condition_and_diagnosed",
+          "question": "What is the specific condition, and what was the date of diagnosis?",
+          "type": "text",
+          "document_ref": "Q1"
+        },
+        {
+          "id": "treatment",
+          "question": "Was treatment surgical, or medical, that is non-surgical?",
+          "type": "single_choice",
+          "options": ["Surgical", "Medical"],
+          "document_ref": "Q2",
+          "document_text": "Was treatment Surgical or Medical (Non-Surgical)?"
+        },
+        {
+          "id": "surgery_details",
+          "question": "What surgery was performed, such as tonsillectomy, FESS or septoplasty, and on what date?",
+          "type": "text",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Surgical"]
+          },
+          "document_ref": "Q2",
+          "document_text": "What surgery was performed (e.g., tonsillectomy, FESS, septoplasty) and date?"
+        },
+        {
+          "id": "hospital_days",
+          "question": "How many days were you hospitalized?",
+          "type": "number",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Surgical"]
+          },
+          "document_ref": "Q2"
+        },
+        {
+          "id": "medicines",
+          "question": "What tablets or nasal sprays were used?",
+          "type": "text",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Medical"]
+          },
+          "document_ref": "Q2"
+        },
+        {
+          "id": "frequency",
+          "question": "How frequent are the episodes now?",
+          "type": "text",
+          "document_ref": "Q3"
+        },
+        {
+          "id": "last_episode_and_consultation",
+          "question": "When was the last episode and last consultation date?",
+          "type": "text",
+          "document_ref": "Q4"
+        }
+      ]
+    },
+    {
+      "id": "ear_hearing_hay_fever",
+      "title": "Ear Infections / Hearing Loss (Deafness) / Hay Fever",
+      "names": ["ear infection", "hearing loss", "deafness", "hay fever"],
+      "category": "Ear, Nose, Throat (ENT) or Eye Problems",
+      "icd10": ["H66", "H91", "J30.1"],
+      "document_ref": "4.3",
+      "questions": [
+        {
+          "id": "condition_and_ear",
+          "question": "What is the specific condition, and which ear is affected: left, right or both?",
+          "type": "text",
+          "document_ref": "Q1",
+          "document_text": "What is the specific condition, and which ear is affected? (Left / Right / Both)"
+        },
+        {
+          "id": "diagnosed",
+          "question": "What was the date of diagnosis?",
+          "type": "date",
+          "document_ref": "Q2"
+        },
+        {
+          "id": "perforation_or_surgery",
+          "question": "Was there any eardrum perforation or ear surgery?",
+          "type": "yes_no",
+          "document_ref": "Q3"
+        },
+        {
+          "id": "surgery_details",
+          "question": "What surgery was done, on what date, and how long was the hospital stay?",
+          "type": "text",
+          "ask_if": {
+            "question": "perforation_or_surgery",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q3",
+          "document_text": "What surgery was done, date, and hospital stay duration?"
+        },
+        {
+          "id": "hearing_aid",
+          "question": "Do you use a hearing aid?",
+          "type": "yes_no",
+          "document_ref": "Q4"
+        },
+        {
+          "id": "medicines_consultation_status",
+          "question": "What medications are taken, when was the last consultation date, and what is the current status?",
+          "type": "text",
+          "document_ref": "Q5"
+        }
+      ]
+    },
+    {
+      "id": "peptic_ulcer_gastritis",
+      "title": "Peptic Ulcer / Gastritis / GERD / IBS / Colitis",
+      "names": ["peptic ulcer", "gastritis", "indigestion", "acidity", "GERD", "irritable bowel syndrome", "IBS", "colitis"],
+      "category": "Stomach, Intestine, Liver, Spleen, or Gall Bladder",
+      "icd10": ["K27", "K29", "K51", "K58"],
+      "document_ref": "5.1",
+      "questions": [
+        {
+          "id": "diagnosis_and_date",
+          "question": "What is the specific diagnosis and date?",
+          "type": "text",
+          "document_ref": "Q1"
+        },
+        {
+          "id": "investigations",
+          "question": "Were any investigations done, such as endoscopy, colonoscopy or biopsy?",
+          "type": "yes_no",
+          "document_ref": "Q2",
+          "document_text": "Were any investigations done (e.g., Endoscopy, Colonoscopy, Biopsy)?"
+        },
+        {
+          "id": "investigation_results",
+          "question": "When was it done, and what were the results?",
+          "type": "text",
+          "ask_if": {
+            "question": "investigations",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q2"
+        },
+        {
+          "id": "bleeding",
+          "question": "Is there any history of bleeding, that is vomiting blood or black stools?",
+          "type": "text",
+          "document_ref": "Q3",
+          "document_text": "Any history of bleeding (vomiting blood or black stools)?"
+        },
+        {
+          "id": "hospitalized",
+          "question": "Were you hospitalized?",
+          "type": "yes_no",
+          "document_ref": "Q4"
+        },
+        {
+          "id": "hospital_days",
+          "question": "For how many days?",
+          "type": "number",
+          "ask_if": {
+            "question": "hospitalized",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q4"
+        },
+        {
+          "id": "medicines",
+          "question": "What are the names of the medicines currently taken?",
+          "type": "text",
+          "document_ref": "Q5"
+        },
+        {
+          "id": "consultation_and_status",
+          "question": "When was your last consultation date, and what is the current status?",
+          "type": "text",
+          "document_ref": "Q6"
+        }
+      ]
+    },
+    {
+      "id": "piles_hernia",
+      "title": "Piles (Hemorrhoids) / Fissure / Fistula / Hernia",
+      "names": ["piles", "hemorrhoids", "fissure", "fistula", "hernia"],
+      "category": "Stomach, Intestine, Liver, Spleen, or Gall Bladder",
+      "icd10": ["K40-K46", "K60", "K64"],
+      "document_ref": "5.2",
+      "questions": [
+        {
+          "id": "condition_and_site",
+          "question": "What is the specific condition? For a hernia, which site or side: left, right, umbilical or inguinal?",
+          "type": "text",
+          "document_ref": "Q1",
+          "document_text": "What is the specific condition (and site/side for hernia: Left / Right / Umbilical / Inguinal)?"
+        },
+        {
+          "id": "diagnosed",
+          "question": "What was the date of diagnosis?",
+          "type": "date",
+          "document_ref": "Q2"
+        },
+        {
+          "id": "treatment",
+          "question": "Was treatment surgical or non-surgical?",
+          "type": "single_choice",
+          "options": ["Surgical", "Non-Surgical"],
+          "document_ref": "Q3",
+          "document_text": "Was treatment Surgical or Non-Surgical?"
+        },
+        {
+          "id": "surgery_details",
+          "question": "What was the name of the surgery and date?",
+          "type": "text",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Surgical"]
+          },
+          "document_ref": "Q3"
+        },
+        {
+          "id": "hospital_days",
+          "question": "How many days were you hospitalized?",
+          "type": "number",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Surgical"]
+          },
+          "document_ref": "Q3"
+        },
+        {
+          "id": "recurred",
+          "question": "Has there been any recurrence after surgery?",
+          "type": "text",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Surgical"]
+          },
+          "document_ref": "Q3"
+        },
+        {
+          "id": "medicines",
+          "question": "What medications or conservative treatments were used?",
+          "type": "text",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Non-Surgical"]
+          },
+          "document_ref": "Q3"
+        },
+        {
+          "id": "status_and_consultation",
+          "question": "What is the current status and last consultation date?",
+          "type": "text",
+          "document_ref": "Q4"
+        }
+      ]
+    },
+    {
+      "id": "appendicitis",
+      "title": "Appendectomy (Appendicitis)",
+      "names": ["appendicitis", "appendectomy", "appendix removed"],
+      "category": "Stomach, Intestine, Liver, Spleen, or Gall Bladder",
+      "icd10": ["K35", "K37"],
+      "document_ref": "5.3",
+      "questions": [
+        {
+          "id": "diagnosis_or_surgery_date",
+          "question": "What was the date of diagnosis or surgery?",
+          "type": "date",
+          "document_ref": "Q1",
+          "document_text": "What was the date of diagnosis/surgery?"
+        },
+        {
+          "id": "surgery_type",
+          "question": "Was it laparoscopic or open surgery?",
+          "type": "single_choice",
+          "options": ["Laparoscopic", "Open"],
+          "document_ref": "Q2"
+        },
+        {
+          "id": "hospital_stay",
+          "question": "How long were you hospitalized?",
+          "type": "text",
+          "document_ref": "Q3"
+        },
+        {
+          "id": "complications",
+          "question": "Were there any complications, such as a ruptured appendix or infection?",
+          "type": "text",
+          "document_ref": "Q4",
+          "document_text": "Were there any complications (e.g., ruptured appendix, infection)?"
+        },
+        {
+          "id": "ongoing_problems",
+          "question": "Do you have any ongoing abdominal pain or complications?",
+          "type": "text",
+          "document_ref": "Q5"
+        }
+      ]
+    },
+    {
+      "id": "gallbladder_liver",
+      "title": "Gallbladder Stones / Liver Disease (Fatty Liver / Cirrhosis / Jaundice)",
+      "names": ["gallbladder stones", "gallstones", "liver disease", "fatty liver", "cirrhosis", "jaundice"],
+      "category": "Stomach, Intestine, Liver, Spleen, or Gall Bladder",
+      "icd10": ["K74", "K76.0", "K80"],
+      "document_ref": "5.4",
+      "questions": [
+        {
+          "id": "which_condition",
+          "question": "Is it gallbladder stones, or a liver disease such as fatty liver, cirrhosis or jaundice?",
+          "type": "multi_choice",
+          "options": ["Gallbladder Stones", "Liver Disease"],
+          "added": true
+        },
+        {
+          "id": "diagnosis_and_date",
+          "question": "What is the specific diagnosis and date?",
+          "type": "text",
+          "document_ref": "Q1"
+        },
+        {
+          "id": "treatment",
+          "question": "For gallbladder stones, was treatment surgical, that is removal, or non-surgical?",
+          "type": "single_choice",
+          "options": ["Surgical", "Non-Surgical"],
+          "ask_if": {
+            "question": "which_condition",
+            "any_of": ["Gallbladder Stones"]
+          },
+          "document_ref": "Q2",
+          "document_text": "For gallbladder stones, was treatment Surgical (cholecystectomy / removal) or Non-Surgical?"
+        },
+        {
+          "id": "surgery_details",
+          "question": "What was the date of surgery, and how many days were you hospitalized?",
+          "type": "text",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Surgical"]
+          },
+          "document_ref": "Q2",
+          "document_text": "Date of surgery and how many days hospitalized?"
+        },
+        {
+          "id": "stones_medicines",
+          "question": "What medications were taken, and are the stones still present?",
+          "type": "text",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Non-Surgical"]
+          },
+          "document_ref": "Q2"
+        },
+        {
+          "id": "liver_result",
+          "question": "What is the grade, for example grade 1, 2 or 3 fatty liver, or your latest LFT or FibroScan result?",
+          "type": "text",
+          "ask_if": {
+            "question": "which_condition",
+            "any_of": ["Liver Disease"]
+          },
+          "document_ref": "Q3",
+          "document_text": "What grade (e.g., Grade 1/2/3 fatty liver) or latest LFT / FibroScan result?"
+        },
+        {
+          "id": "medicines_consultation_status",
+          "question": "What medications are taken, when was the last consultation date, and what is the current status?",
+          "type": "text",
+          "document_ref": "Q4"
+        }
+      ]
+    },
+    {
+      "id": "cancer",
+      "title": "Cancer / Malignancy",
+      "names": ["cancer", "malignancy", "malignant tumour", "leukaemia"],
+      "category": "Cancer, Tumours, Growths, Cysts, or Moles",
+      "icd10": ["C00-C97"],
+      "document_ref": "6.1",
+      "questions": [
+        {
+          "id": "type_location_stage",
+          "question": "What is the exact type, location or organ, and stage or grade of cancer?",
+          "type": "text",
+          "document_ref": "Q1",
+          "document_text": "What is the exact type, location/organ, and stage/grade of cancer?"
+        },
+        {
+          "id": "diagnosed",
+          "question": "What was the date of diagnosis?",
+          "type": "date",
+          "document_ref": "Q2"
+        },
+        {
+          "id": "treatments",
+          "question": "What treatments were given: surgery, chemotherapy, radiation, immunotherapy or hormonal?",
+          "type": "multi_choice",
+          "options": ["Surgery", "Chemotherapy", "Radiation", "Immunotherapy", "Hormonal"],
+          "document_ref": "Q3",
+          "document_text": "What treatments were given? (Surgery, Chemotherapy, Radiation, Immunotherapy / Hormonal)"
+        },
+        {
+          "id": "surgery_details",
+          "question": "What was the name of the surgery, the date, and how long was the hospital stay?",
+          "type": "text",
+          "ask_if": {
+            "question": "treatments",
+            "any_of": ["Surgery"]
+          },
+          "document_ref": "Q3",
+          "document_text": "Name of surgery, date, and hospital stay duration?"
+        },
+        {
+          "id": "chemotherapy_details",
+          "question": "How many cycles of chemotherapy, and what were the start and completion dates?",
+          "type": "text",
+          "ask_if": {
+            "question": "treatments",
+            "any_of": ["Chemotherapy"]
+          },
+          "document_ref": "Q3",
+          "document_text": "How many cycles, start date, and completion date?"
+        },
+        {
+          "id": "radiation_details",
+          "question": "How many sessions of radiation, and when was it completed?",
+          "type": "text",
+          "ask_if": {
+            "question": "treatments",
+            "any_of": ["Radiation"]
+          },
+          "document_ref": "Q3",
+          "document_text": "Number of sessions and completion date?"
+        },
+        {
+          "id": "immuno_hormonal_details",
+          "question": "What was the name of the immunotherapy or hormonal medication, and for how long?",
+          "type": "text",
+          "ask_if": {
+            "question": "treatments",
+            "any_of": ["Immunotherapy", "Hormonal"]
+          },
+          "document_ref": "Q3",
+          "document_text": "Name of medication and duration?"
+        },
+        {
+          "id": "biopsy",
+          "question": "Was a biopsy performed, and what were the results?",
+          "type": "text",
+          "document_ref": "Q4"
+        },
+        {
+          "id": "remission",
+          "question": "Are you currently in remission?",
+          "type": "yes_no",
+          "document_ref": "Q5",
+          "document_text": "Are you currently in remission? When was your last follow-up scan (PET/CT/MRI)?"
+        },
+        {
+          "id": "last_scan",
+          "question": "When was your last follow-up scan, such as PET, CT or MRI?",
+          "type": "date",
+          "document_ref": "Q5",
+          "document_text": "Are you currently in remission? When was your last follow-up scan (PET/CT/MRI)?"
+        },
+        {
+          "id": "recurrence_or_spread",
+          "question": "Has there been any recurrence or spread?",
+          "type": "text",
+          "document_ref": "Q6",
+          "document_text": "Has there been any recurrence or spread (metastasis)?"
+        }
+      ]
+    },
+    {
+      "id": "benign_growth",
+      "title": "Benign Tumour / Cyst / Lipoma / Mole",
+      "names": ["benign tumour", "cyst", "lipoma", "mole", "growth"],
+      "category": "Cancer, Tumours, Growths, Cysts, or Moles",
+      "icd10": ["D10-D36", "L72"],
+      "document_ref": "6.2",
+      "questions": [
+        {
+          "id": "location_and_size",
+          "question": "What is the exact location and size of the cyst, growth or mole?",
+          "type": "text",
+          "document_ref": "Q1",
+          "document_text": "What is the exact location and size of the cyst/growth/mole?"
+        },
+        {
+          "id": "diagnosed",
+          "question": "What was the date of diagnosis?",
+          "type": "date",
+          "document_ref": "Q2"
+        },
+        {
+          "id": "biopsy",
+          "question": "Was a biopsy or FNAC done to confirm it is benign, that is non-cancerous?",
+          "type": "yes_no",
+          "document_ref": "Q3",
+          "document_text": "Was a biopsy or FNAC done to confirm it is benign (non-cancerous)?"
+        },
+        {
+          "id": "management",
+          "question": "Was it surgically removed or is it being monitored?",
+          "type": "single_choice",
+          "options": ["Surgically removed", "Monitored"],
+          "document_ref": "Q4",
+          "document_text": "Was it Surgically removed or is it being Monitored?"
+        },
+        {
+          "id": "surgery_details",
+          "question": "What was the date of surgery, and how many days were you hospitalized?",
+          "type": "text",
+          "ask_if": {
+            "question": "management",
+            "any_of": ["Surgically removed"]
+          },
+          "document_ref": "Q4",
+          "document_text": "Date of surgery and how many days hospitalized?"
+        },
+        {
+          "id": "monitoring_details",
+          "question": "When was your last scan or checkup, and have there been any changes in size or color?",
+          "type": "text",
+          "ask_if": {
+            "question": "management",
+            "any_of": ["Monitored"]
+          },
+          "document_ref": "Q4",
+          "document_text": "When was your last scan/checkup, and have there been any changes in size or color?"
+        },
+        {
+          "id": "status",
+          "question": "What is the current status?",
+          "type": "text",
+          "document_ref": "Q5"
+        }
+      ]
+    },
+    {
+      "id": "skin_condition",
+      "title": "Eczema / Psoriasis / Chronic Skin Condition",
+      "names": ["eczema", "psoriasis", "skin rash", "acne", "chronic skin condition"],
+      "category": "Skin Problems",
+      "icd10": ["L20", "L40"],
+      "document_ref": "7.1",
+      "questions": [
+        {
+          "id": "which_condition",
+          "question": "Is it eczema, psoriasis, or another chronic skin condition?",
+          "type": "multi_choice",
+          "options": ["Eczema", "Psoriasis", "Other chronic skin condition"],
+          "added": true
+        },
+        {
+          "id": "diagnosis_parts_date",
+          "question": "What is the exact diagnosis, body parts affected, and date of diagnosis?",
+          "type": "text",
+          "document_ref": "Q1"
+        },
+        {
+          "id": "treatment",
+          "question": "What treatment are you using: oral medicines, steroids, biologics, or topical creams only?",
+          "type": "multi_choice",
+          "options": ["Oral meds", "Steroids", "Biologics", "Topical creams only"],
+          "document_ref": "Q2",
+          "document_text": "What treatment are you using? (Oral meds / Steroids / Biologics vs. Topical creams only)"
+        },
+        {
+          "id": "medicines",
+          "question": "What is the name, dosage, and frequency?",
+          "type": "text",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Oral meds", "Steroids", "Biologics"]
+          },
+          "document_ref": "Q2",
+          "document_text": "Name, dosage, and frequency?"
+        },
+        {
+          "id": "cream_name",
+          "question": "What is the name of the cream or ointment?",
+          "type": "text",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Topical creams only"]
+          },
+          "document_ref": "Q2",
+          "document_text": "Name of cream/ointment?"
+        },
+        {
+          "id": "joint_pain",
+          "question": "Do you have any associated joint pain (psoriatic arthritis)?",
+          "type": "yes_no",
+          "ask_if": {
+            "question": "which_condition",
+            "any_of": ["Psoriasis"]
+          },
+          "document_ref": "Q3"
+        },
+        {
+          "id": "hospitalized",
+          "question": "Have you ever been hospitalized for a severe flare-up?",
+          "type": "yes_no",
+          "document_ref": "Q4"
+        },
+        {
+          "id": "consultation_and_status",
+          "question": "When was your last consultation date, and what is the current status?",
+          "type": "text",
+          "document_ref": "Q5"
+        }
+      ]
+    },
+    {
+      "id": "migraine_headache",
+      "title": "Migraines / Chronic Headaches",
+      "names": ["migraine", "frequent headaches", "chronic headaches"],
+      "category": "Brain or Nervous System Disorders",
+      "icd10": ["G43", "R51"],
+      "document_ref": "8.1",
+      "questions": [
+        {
+          "id": "diagnosed_and_frequency",
+          "question": "What was the date of diagnosis, and how frequent are the episodes per week or month?",
+          "type": "text",
+          "document_ref": "Q1",
+          "document_text": "What was the date of diagnosis, and how frequent are the episodes? (Per week / month)"
+        },
+        {
+          "id": "scan",
+          "question": "Was any MRI or CT scan of the brain done?",
+          "type": "yes_no",
+          "document_ref": "Q2",
+          "document_text": "Was any MRI or CT scan of the brain done? (If yes: What were the results?)"
+        },
+        {
+          "id": "scan_results",
+          "question": "What were the results?",
+          "type": "text",
+          "ask_if": {
+            "question": "scan",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q2",
+          "document_text": "Was any MRI or CT scan of the brain done? (If yes: What were the results?)"
+        },
+        {
+          "id": "medicines",
+          "question": "What medications do you take, and are they daily preventive ones or only during pain?",
+          "type": "text",
+          "document_ref": "Q3",
+          "document_text": "What medications do you take? (Preventive daily vs. only during pain)"
+        },
+        {
+          "id": "hospital_visits",
+          "question": "Have there been any hospitalizations or ER visits?",
+          "type": "text",
+          "document_ref": "Q4",
+          "document_text": "Any hospitalizations or ER visits?"
+        },
+        {
+          "id": "consultation_and_status",
+          "question": "When was your last consultation date, and what is the current status?",
+          "type": "text",
+          "document_ref": "Q5"
+        }
+      ]
+    },
+    {
+      "id": "epilepsy",
+      "title": "Epilepsy / Fits / Seizures",
+      "names": ["epilepsy", "fits", "seizures"],
+      "category": "Brain or Nervous System Disorders",
+      "icd10": ["G40"],
+      "document_ref": "8.2",
+      "questions": [
+        {
+          "id": "diagnosed_and_type",
+          "question": "What was the date of diagnosis and type of seizures?",
+          "type": "text",
+          "document_ref": "Q1"
+        },
+        {
+          "id": "last_seizure",
+          "question": "When was your very last seizure or episode?",
+          "type": "date",
+          "document_ref": "Q2",
+          "document_text": "When was your very last seizure/episode?"
+        },
+        {
+          "id": "on_medication",
+          "question": "Are you on regular anti-epileptic medication?",
+          "type": "yes_no",
+          "document_ref": "Q3"
+        },
+        {
+          "id": "medicines",
+          "question": "What is the name and dosage, and have there been any recent dose changes?",
+          "type": "text",
+          "ask_if": {
+            "question": "on_medication",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q3",
+          "document_text": "Name, dosage, and have there been any recent dose changes?"
+        },
+        {
+          "id": "eeg_or_mri",
+          "question": "Was an EEG or brain MRI done?",
+          "type": "yes_no",
+          "document_ref": "Q4",
+          "document_text": "Was an EEG or Brain MRI done? (If yes: What were the results?)"
+        },
+        {
+          "id": "eeg_or_mri_results",
+          "question": "What were the results?",
+          "type": "text",
+          "ask_if": {
+            "question": "eeg_or_mri",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q4",
+          "document_text": "Was an EEG or Brain MRI done? (If yes: What were the results?)"
+        },
+        {
+          "id": "hospitalizations_or_injuries",
+          "question": "Have there been any hospitalizations or injuries during a seizure?",
+          "type": "text",
+          "document_ref": "Q5",
+          "document_text": "Any hospitalizations or injuries during a seizure?"
+        },
+        {
+          "id": "last_consultation",
+          "question": "When was your last consultation date?",
+          "type": "date",
+          "document_ref": "Q6"
+        }
+      ]
+    },
+    {
+      "id": "mental_health",
+      "title": "Mental Illness (Depression / Anxiety / Bipolar / Schizophrenia)",
+      "names": ["mental health condition", "depression", "anxiety", "bipolar", "schizophrenia"],
+      "category": "Brain or Nervous System Disorders",
+      "icd10": ["F20", "F31", "F32", "F41"],
+      "document_ref": "8.3",
+      "questions": [
+        {
+          "id": "diagnosis_and_date",
+          "question": "What is the specific diagnosis and date?",
+          "type": "text",
+          "document_ref": "Q1"
+        },
+        {
+          "id": "seeing_specialist",
+          "question": "Are you currently seeing a psychiatrist or psychologist?",
+          "type": "yes_no",
+          "document_ref": "Q2",
+          "document_text": "Are you currently seeing a psychiatrist or psychologist? (When was your last consultation?)"
+        },
+        {
+          "id": "last_consultation",
+          "question": "When was your last consultation?",
+          "type": "date",
+          "document_ref": "Q2",
+          "document_text": "Are you currently seeing a psychiatrist or psychologist? (When was your last consultation?)"
+        },
+        {
+          "id": "medicines",
+          "question": "What are the names and dosages of medications currently taken or previously taken?",
+          "type": "text",
+          "document_ref": "Q3"
+        },
+        {
+          "id": "hospitalized",
+          "question": "Have you ever been hospitalized for this condition?",
+          "type": "yes_no",
+          "document_ref": "Q4"
+        },
+        {
+          "id": "hospital_details",
+          "question": "What were the dates and duration of the stay?",
+          "type": "text",
+          "ask_if": {
+            "question": "hospitalized",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q4",
+          "document_text": "Dates and duration of stay?"
+        },
+        {
+          "id": "self_harm",
+          "question": "Is there any history of self-harm or suicidal thoughts?",
+          "type": "text",
+          "document_ref": "Q5",
+          "document_text": "Any history of self-harm or suicidal thoughts?"
+        },
+        {
+          "id": "status",
+          "question": "What is the current status: stable on medication, off medication, or ongoing?",
+          "type": "single_choice",
+          "options": ["Stable on meds", "Off meds", "Ongoing"],
+          "document_ref": "Q6",
+          "document_text": "What is the current status? (Stable on meds / Off meds / Ongoing)"
+        }
+      ]
+    },
+    {
+      "id": "fracture_accident",
+      "title": "Fracture / Ligament Tear / Accident",
+      "names": ["fracture", "ligament tear", "cartilage or ligament problem", "sprain", "accident", "injury"],
+      "category": "Muscle, Skeletal Problems & History of Accident",
+      "icd10": ["S00-S99", "T14"],
+      "document_ref": "9.1",
+      "questions": [
+        {
+          "id": "cause_and_date",
+          "question": "What was the cause or nature of the accident and the date it occurred?",
+          "type": "text",
+          "document_ref": "Q1",
+          "document_text": "What was the cause/nature of the accident and the date it occurred?"
+        },
+        {
+          "id": "part_and_side",
+          "question": "Which exact bone, joint, or ligament was affected, and on which side, left or right?",
+          "type": "text",
+          "document_ref": "Q2",
+          "document_text": "Which exact bone, joint, or ligament was affected, and on which side? (Left / Right)"
+        },
+        {
+          "id": "treatment",
+          "question": "Was the treatment surgical, or non-surgical such as a cast or splint?",
+          "type": "single_choice",
+          "options": ["Surgical", "Non-Surgical"],
+          "document_ref": "Q3",
+          "document_text": "Was the treatment Surgical or Non-Surgical (cast/splint)?"
+        },
+        {
+          "id": "surgery_details",
+          "question": "What was the name of the surgery, and when was it done?",
+          "type": "text",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Surgical"]
+          },
+          "document_ref": "Q3"
+        },
+        {
+          "id": "implants",
+          "question": "Were any plates, rods, screws, or implants inserted?",
+          "type": "yes_no",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Surgical"]
+          },
+          "document_ref": "Q3"
+        },
+        {
+          "id": "implants_now",
+          "question": "Are they still inside, or have they been removed?",
+          "type": "single_choice",
+          "options": ["Still inside", "Removed"],
+          "ask_if": {
+            "question": "implants",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q3"
+        },
+        {
+          "id": "hospital_days",
+          "question": "How many days were you hospitalized?",
+          "type": "number",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Surgical"]
+          },
+          "document_ref": "Q3"
+        },
+        {
+          "id": "cast_details",
+          "question": "Was a cast, brace, or splint applied, and for how many weeks?",
+          "type": "text",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Non-Surgical"]
+          },
+          "document_ref": "Q3"
+        },
+        {
+          "id": "physiotherapy",
+          "question": "Did you undergo physiotherapy?",
+          "type": "yes_no",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Non-Surgical"]
+          },
+          "document_ref": "Q3"
+        },
+        {
+          "id": "daily_activity",
+          "question": "Are you able to walk normally and perform daily physical activities without pain or limitation?",
+          "type": "yes_no",
+          "document_ref": "Q4",
+          "document_text": "Current status: Are you able to walk normally and perform daily physical activities without pain or limitation?"
+        },
+        {
+          "id": "residual_disability",
+          "question": "Is there any residual stiffness or permanent physical disability?",
+          "type": "text",
+          "document_ref": "Q5"
+        }
+      ]
+    },
+    {
+      "id": "back_neck",
+      "title": "Back / Neck Problems (Slip Disc / Sciatica / Spondylosis)",
+      "names": ["back problem", "neck problem", "slip disc", "sciatica", "spondylosis"],
+      "category": "Muscle, Skeletal Problems & History of Accident",
+      "icd10": ["M47", "M51", "M54.3"],
+      "document_ref": "9.2",
+      "questions": [
+        {
+          "id": "diagnosis_region_date",
+          "question": "What is the exact diagnosis, the region, neck or lower back, and the date?",
+          "type": "text",
+          "document_ref": "Q1",
+          "document_text": "What is the exact diagnosis, region (neck/cervical or lower back/lumbar), and date?"
+        },
+        {
+          "id": "mri",
+          "question": "Was an MRI done?",
+          "type": "yes_no",
+          "document_ref": "Q2",
+          "document_text": "Was an MRI done? (If yes: What did it show, e.g., disc bulge / nerve compression?)"
+        },
+        {
+          "id": "mri_results",
+          "question": "What did it show, for example a disc bulge or nerve compression?",
+          "type": "text",
+          "ask_if": {
+            "question": "mri",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q2",
+          "document_text": "Was an MRI done? (If yes: What did it show, e.g., disc bulge / nerve compression?)"
+        },
+        {
+          "id": "treatment",
+          "question": "Was treatment surgical, such as discectomy or fusion, or non-surgical, such as physiotherapy or medicines?",
+          "type": "single_choice",
+          "options": ["Surgical", "Non-Surgical"],
+          "document_ref": "Q3",
+          "document_text": "Was treatment Surgical (discectomy/fusion) or Non-Surgical (physiotherapy/medicines)?"
+        },
+        {
+          "id": "surgery_details",
+          "question": "What was the name of the surgery, the date, and how many days were you hospitalized?",
+          "type": "text",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Surgical"]
+          },
+          "document_ref": "Q3",
+          "document_text": "Name of surgery, date, and how many days hospitalized?"
+        },
+        {
+          "id": "medicines_or_physiotherapy",
+          "question": "What medications or physiotherapy were done?",
+          "type": "text",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Non-Surgical"]
+          },
+          "document_ref": "Q3"
+        },
+        {
+          "id": "numbness_or_weakness",
+          "question": "Do you have any numbness, tingling, or weakness in your arms or legs?",
+          "type": "text",
+          "document_ref": "Q4"
+        },
+        {
+          "id": "status_and_consultation",
+          "question": "What is the current status and last consultation date?",
+          "type": "text",
+          "document_ref": "Q5"
+        }
+      ]
+    },
+    {
+      "id": "arthritis_gout",
+      "title": "Arthritis / Gout",
+      "names": ["arthritis", "osteoarthritis", "rheumatoid arthritis", "gout"],
+      "category": "Muscle, Skeletal Problems & History of Accident",
+      "icd10": ["M06", "M10", "M17"],
+      "document_ref": "9.3",
+      "questions": [
+        {
+          "id": "type_and_joints",
+          "question": "What type of arthritis is it, osteoarthritis, rheumatoid or gout, and which joints are affected?",
+          "type": "text",
+          "document_ref": "Q1",
+          "document_text": "What type of arthritis (Osteoarthritis, Rheumatoid, Gout) and which joints are affected?"
+        },
+        {
+          "id": "diagnosed",
+          "question": "What was the date of diagnosis?",
+          "type": "date",
+          "document_ref": "Q2"
+        },
+        {
+          "id": "medicines",
+          "question": "What medications are taken, such as painkillers, steroids, uric acid reducers, or biologics?",
+          "type": "text",
+          "document_ref": "Q3",
+          "document_text": "What medications are taken? (Painkillers, steroids, uric acid reducers, or biologics)"
+        },
+        {
+          "id": "joint_replacement",
+          "question": "Has any joint replacement surgery been done or advised?",
+          "type": "single_choice",
+          "options": ["Done", "Advised", "No"],
+          "document_ref": "Q4"
+        },
+        {
+          "id": "replacement_details",
+          "question": "Which joint and side, what was the date of surgery, and how long was the hospital stay?",
+          "type": "text",
+          "ask_if": {
+            "question": "joint_replacement",
+            "any_of": ["Done"]
+          },
+          "document_ref": "Q4",
+          "document_text": "Which joint/side, date of surgery, and hospital stay duration?"
+        },
+        {
+          "id": "mobility_and_consultation",
+          "question": "What is your current mobility status and last consultation date?",
+          "type": "text",
+          "document_ref": "Q5"
+        }
+      ]
+    },
+    {
+      "id": "kidney_stones",
+      "title": "Kidney Stones (Renal Calculi)",
+      "names": ["kidney stones", "urinary stones", "renal calculi"],
+      "category": "Urinary Problems",
+      "icd10": ["N20"],
+      "document_ref": "10.1",
+      "questions": [
+        {
+          "id": "diagnosed_side_size",
+          "question": "What was the date of diagnosis, which side, left, right or both, and what was the stone size?",
+          "type": "text",
+          "document_ref": "Q1",
+          "document_text": "What was the date of diagnosis, which side (Left / Right / Both), and what was the stone size?"
+        },
+        {
+          "id": "treatment",
+          "question": "Was it treated surgically, or non-surgically, that is passed naturally with fluids or medication?",
+          "type": "single_choice",
+          "options": ["Surgical", "Non-Surgical"],
+          "document_ref": "Q2",
+          "document_text": "Was it treated Surgically or Non-Surgically (passed naturally with fluids/medication)?"
+        },
+        {
+          "id": "procedure",
+          "question": "Which procedure was done, for example laser (URS), lithotripsy (ESWL), or PCNL?",
+          "type": "text",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Surgical"]
+          },
+          "document_ref": "Q2",
+          "document_text": "Which procedure was done (e.g., laser/URS, lithotripsy/ESWL, or PCNL)?"
+        },
+        {
+          "id": "hospital_days",
+          "question": "How many days were you hospitalized?",
+          "type": "number",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Surgical"]
+          },
+          "document_ref": "Q2"
+        },
+        {
+          "id": "stent",
+          "question": "Was a stent placed?",
+          "type": "yes_no",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Surgical"]
+          },
+          "document_ref": "Q2",
+          "document_text": "Was a stent placed? (If yes: Has it been removed?)"
+        },
+        {
+          "id": "stent_removed",
+          "question": "Has it been removed?",
+          "type": "yes_no",
+          "ask_if": {
+            "question": "stent",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q2",
+          "document_text": "Was a stent placed? (If yes: Has it been removed?)"
+        },
+        {
+          "id": "medicines",
+          "question": "What medications were given?",
+          "type": "text",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Non-Surgical"]
+          },
+          "document_ref": "Q2"
+        },
+        {
+          "id": "stone_passed",
+          "question": "Did the stone pass completely?",
+          "type": "yes_no",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Non-Surgical"]
+          },
+          "document_ref": "Q2"
+        },
+        {
+          "id": "scan_clear",
+          "question": "Has a recent scan, ultrasound or CT, confirmed it is completely cleared?",
+          "type": "yes_no",
+          "document_ref": "Q3",
+          "document_text": "Has a recent scan (ultrasound/CT) confirmed it is completely cleared?"
+        },
+        {
+          "id": "recurrence",
+          "question": "Have there been any recurrent episodes?",
+          "type": "text",
+          "document_ref": "Q4"
+        }
+      ]
+    },
+    {
+      "id": "kidney_prostate_uti",
+      "title": "Kidney Disease (CKD / Nephritis) / Prostate / UTI",
+      "names": ["kidney disease", "CKD", "nephritis", "prostate problem", "urinary tract infection", "UTI", "cystitis"],
+      "category": "Urinary Problems",
+      "icd10": ["N18", "N39.0", "N40"],
+      "document_ref": "10.2",
+      "questions": [
+        {
+          "id": "which_condition",
+          "question": "Is it a kidney disease, a prostate problem, a urinary tract infection (UTI), or cystitis?",
+          "type": "multi_choice",
+          "options": ["Kidney Disease", "Prostate", "UTI", "Cystitis"],
+          "question_by_gender": {
+            "female": "Is it a kidney disease, a urinary tract infection (UTI), or cystitis?"
+          },
+          "options_by_gender": {
+            "female": ["Kidney Disease", "UTI", "Cystitis"]
+          },
+          "added": true
+        },
+        {
+          "id": "diagnosis_and_date",
+          "question": "What is the exact diagnosis and date?",
+          "type": "text",
+          "document_ref": "Q1"
+        },
+        {
+          "id": "creatinine_egfr",
+          "question": "What are your latest creatinine and eGFR values?",
+          "type": "text",
+          "ask_if": {
+            "question": "which_condition",
+            "any_of": ["Kidney Disease"]
+          },
+          "document_ref": "Q2",
+          "document_text": "What are your latest Creatinine / eGFR values? Have you ever required dialysis?"
+        },
+        {
+          "id": "dialysis",
+          "question": "Have you ever required dialysis?",
+          "type": "yes_no",
+          "ask_if": {
+            "question": "which_condition",
+            "any_of": ["Kidney Disease"]
+          },
+          "document_ref": "Q2",
+          "document_text": "What are your latest Creatinine / eGFR values? Have you ever required dialysis?"
+        },
+        {
+          "id": "psa",
+          "question": "What is your latest PSA level?",
+          "type": "text",
+          "applies_to": "male",
+          "ask_if": {
+            "question": "which_condition",
+            "any_of": ["Prostate"]
+          },
+          "document_ref": "Q3",
+          "document_text": "What is your latest PSA level? Has any surgery (e.g., TURP) been done or advised?"
+        },
+        {
+          "id": "prostate_surgery",
+          "question": "Has any surgery, such as TURP, been done or advised?",
+          "type": "single_choice",
+          "options": ["Done", "Advised", "No"],
+          "applies_to": "male",
+          "ask_if": {
+            "question": "which_condition",
+            "any_of": ["Prostate"]
+          },
+          "document_ref": "Q3",
+          "document_text": "What is your latest PSA level? Has any surgery (e.g., TURP) been done or advised?"
+        },
+        {
+          "id": "uti_episodes",
+          "question": "How frequent are the episodes, and was treatment inpatient or outpatient?",
+          "type": "text",
+          "ask_if": {
+            "question": "which_condition",
+            "any_of": ["UTI", "Cystitis"]
+          },
+          "document_ref": "Q4"
+        },
+        {
+          "id": "medicines_consultation_status",
+          "question": "What medications are taken, when was the last consultation date, and what is the current status?",
+          "type": "text",
+          "document_ref": "Q5"
+        }
+      ]
+    },
+    {
+      "id": "anaemia",
+      "title": "Anaemia / Abnormal Blood Tests",
+      "names": ["anaemia", "low hemoglobin", "abnormal blood test", "thalassemia"],
+      "category": "Blood Disorders",
+      "icd10": ["D50-D64"],
+      "document_ref": "11.1",
+      "questions": [
+        {
+          "id": "diagnosis_and_date",
+          "question": "What is the exact diagnosis or type, for example iron deficiency, B12 or thalassemia, and the date?",
+          "type": "text",
+          "document_ref": "Q1",
+          "document_text": "What is the exact diagnosis/type (e.g., iron deficiency, B12, thalassemia) and date?"
+        },
+        {
+          "id": "hemoglobin",
+          "question": "What was your lowest hemoglobin level, and what is your latest reading?",
+          "type": "text",
+          "document_ref": "Q2"
+        },
+        {
+          "id": "transfusion_or_iron",
+          "question": "Did you require any blood transfusion or IV iron infusion?",
+          "type": "text",
+          "document_ref": "Q3"
+        },
+        {
+          "id": "medicines_consultation_status",
+          "question": "What medications or supplements are taken, when was the last consultation date, and what is the current status?",
+          "type": "text",
+          "document_ref": "Q4",
+          "document_text": "What medications/supplements are taken, when was the last consultation date, and what is the current status?"
+        }
+      ]
+    },
+    {
+      "id": "allergy",
+      "title": "Allergy (Food / Drug / Dust / Skin / Seasonal)",
+      "names": ["food allergy", "drug allergy", "dust allergy", "skin allergy", "seasonal allergy", "allergies"],
+      "category": "Allergies",
+      "icd10": ["J30", "T78.4"],
+      "document_ref": "12.1",
+      "questions": [
+        {
+          "id": "allergen_and_since",
+          "question": "What are you allergic to, and since when?",
+          "type": "text",
+          "document_ref": "Q1"
+        },
+        {
+          "id": "symptoms",
+          "question": "What symptoms do you get, for example sneezing, watery eyes, rash or breathing difficulty?",
+          "type": "text",
+          "document_ref": "Q2",
+          "document_text": "What symptoms do you get? (e.g., sneezing, watery eyes, rash, breathing difficulty)"
+        },
+        {
+          "id": "severe_reaction",
+          "question": "Have you ever had a severe reaction (anaphylaxis), hospitalization, or needed an EpiPen?",
+          "type": "yes_no",
+          "document_ref": "Q3"
+        },
+        {
+          "id": "hospital_details",
+          "question": "When, and for how many days were you hospitalized?",
+          "type": "text",
+          "ask_if": {
+            "question": "severe_reaction",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q3"
+        },
+        {
+          "id": "allergy_tests",
+          "question": "Were any allergy tests done?",
+          "type": "text",
+          "document_ref": "Q4"
+        },
+        {
+          "id": "medicines_episode_status",
+          "question": "What medications were taken, when was the last episode, and is it resolved or ongoing?",
+          "type": "text",
+          "document_ref": "Q5"
+        }
+      ]
+    },
+    {
+      "id": "heart",
+      "title": "Heart Attack / Coronary Artery Disease (CAD)",
+      "names": ["heart attack", "heart condition", "coronary artery disease", "CAD", "angioplasty", "stent", "bypass surgery"],
+      "category": "Surgeries, Hospitalizations, or Heart Conditions (Major History)",
+      "icd10": ["I21", "I25", "Z95.5"],
+      "document_ref": "13.1",
+      "questions": [
+        {
+          "id": "diagnosis",
+          "question": "What was the specific heart condition or diagnosis?",
+          "type": "text",
+          "document_ref": "Q1"
+        },
+        {
+          "id": "diagnosed",
+          "question": "What was the date of diagnosis?",
+          "type": "date",
+          "document_ref": "Q2"
+        },
+        {
+          "id": "what_happened",
+          "question": "What happened at that time?",
+          "type": "text",
+          "document_ref": "Q3"
+        },
+        {
+          "id": "treatment",
+          "question": "How was it treated: stent (angioplasty), bypass surgery (CABG), or medications only?",
+          "type": "multi_choice",
+          "options": ["Stent / Angioplasty", "Bypass Surgery (CABG)", "Medications only"],
+          "document_ref": "Q4",
+          "document_text": "How was it treated: Stent (Angioplasty), Bypass Surgery (CABG), or Medications only?"
+        },
+        {
+          "id": "arteries_blocked",
+          "question": "How many arteries were blocked?",
+          "type": "number",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Stent / Angioplasty"]
+          },
+          "document_ref": "Q4"
+        },
+        {
+          "id": "blockage",
+          "question": "Was it a major or minor blockage?",
+          "type": "single_choice",
+          "options": ["Major", "Minor"],
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Stent / Angioplasty"]
+          },
+          "document_ref": "Q4",
+          "document_text": "Was it a Major or Minor blockage?"
+        },
+        {
+          "id": "stent",
+          "question": "Was a stent applied?",
+          "type": "yes_no",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Stent / Angioplasty"]
+          },
+          "document_ref": "Q4",
+          "document_text": "Was a stent applied? (If yes: How many?)"
+        },
+        {
+          "id": "stent_count",
+          "question": "How many stents?",
+          "type": "number",
+          "ask_if": {
+            "question": "stent",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q4",
+          "document_text": "Was a stent applied? (If yes: How many?)"
+        },
+        {
+          "id": "restenting",
+          "question": "Was re-stenting done?",
+          "type": "yes_no",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Stent / Angioplasty"]
+          },
+          "document_ref": "Q4"
+        },
+        {
+          "id": "bypass_details",
+          "question": "What was the name of the surgery, date, and how many grafts were placed?",
+          "type": "text",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Bypass Surgery (CABG)"]
+          },
+          "document_ref": "Q4"
+        },
+        {
+          "id": "bypass_days",
+          "question": "How many days were you hospitalized?",
+          "type": "number",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Bypass Surgery (CABG)"]
+          },
+          "document_ref": "Q4"
+        },
+        {
+          "id": "medical_treatment_details",
+          "question": "What were the details of treatment given, hospitalised or OPD, and the angiography findings?",
+          "type": "text",
+          "ask_if": {
+            "question": "treatment",
+            "any_of": ["Medications only"]
+          },
+          "document_ref": "Q4",
+          "document_text": "What were the details of treatment given (hospitalised/OPD) and angiography findings?"
+        },
+        {
+          "id": "last_consultation",
+          "question": "When was your last consultation date?",
+          "type": "date",
+          "document_ref": "Q5"
+        },
+        {
+          "id": "medicines",
+          "question": "What are the names of the medicines taken?",
+          "type": "text",
+          "document_ref": "Q6"
+        },
+        {
+          "id": "complications",
+          "question": "Have there been any complications?",
+          "type": "text",
+          "document_ref": "Q7"
+        }
+      ]
+    },
+    {
+      "id": "stroke",
+      "title": "Stroke / TIA (Paralysis)",
+      "names": ["stroke", "TIA", "paralysis"],
+      "category": "Surgeries, Hospitalizations, or Heart Conditions (Major History)",
+      "icd10": ["G45", "I63", "I64"],
+      "document_ref": "13.2",
+      "questions": [
+        {
+          "id": "date_and_type",
+          "question": "What was the date of the episode and the type: an ischemic clot or a hemorrhagic bleed?",
+          "type": "text",
+          "document_ref": "Q1",
+          "document_text": "What was the date of the episode and the type? (Ischemic clot vs. Hemorrhagic bleed)"
+        },
+        {
+          "id": "hospital_stay",
+          "question": "How long were you hospitalized?",
+          "type": "text",
+          "document_ref": "Q2"
+        },
+        {
+          "id": "residual_problems",
+          "question": "Is there any residual weakness, speech difficulty, or paralysis?",
+          "type": "text",
+          "document_ref": "Q3"
+        },
+        {
+          "id": "medicines_and_consultation",
+          "question": "What are the names of medicines taken, such as blood thinners, and when was the last consultation date?",
+          "type": "text",
+          "document_ref": "Q4",
+          "document_text": "What are the names of medicines taken (e.g., blood thinners), and when was the last consultation date?"
+        }
+      ]
+    },
+    {
+      "id": "gynaecological",
+      "title": "Fibroid / Ovarian Cyst / Breast Lump / Endometriosis",
+      "names": ["fibroid", "ovarian cyst", "breast lump", "endometriosis"],
+      "category": "Gynaecological & Pregnancy (Females Only)",
+      "icd10": ["D25", "N63", "N80", "N83.2"],
+      "applies_to": "female",
+      "document_ref": "14.1",
+      "questions": [
+        {
+          "id": "condition_location_size",
+          "question": "What is the specific condition, location, and size?",
+          "type": "text",
+          "document_ref": "Q1"
+        },
+        {
+          "id": "diagnosed",
+          "question": "What was the date of diagnosis?",
+          "type": "date",
+          "document_ref": "Q2"
+        },
+        {
+          "id": "management",
+          "question": "Was it surgically removed, managed medically, or kept under observation?",
+          "type": "single_choice",
+          "options": ["Surgical", "Medical", "Observation"],
+          "document_ref": "Q3",
+          "document_text": "Was it Surgically removed or managed Medically / Under observation?"
+        },
+        {
+          "id": "surgery_details",
+          "question": "What was the name of the surgery, such as cystectomy, myomectomy or hysterectomy, and the date?",
+          "type": "text",
+          "ask_if": {
+            "question": "management",
+            "any_of": ["Surgical"]
+          },
+          "document_ref": "Q3",
+          "document_text": "What was the name of the surgery (e.g., cystectomy, myomectomy, hysterectomy) and date?"
+        },
+        {
+          "id": "hospital_days",
+          "question": "How many days were you hospitalized?",
+          "type": "number",
+          "ask_if": {
+            "question": "management",
+            "any_of": ["Surgical"]
+          },
+          "document_ref": "Q3"
+        },
+        {
+          "id": "biopsy",
+          "question": "Was a biopsy performed, and did the report say benign or malignant?",
+          "type": "text",
+          "ask_if": {
+            "question": "management",
+            "any_of": ["Surgical"]
+          },
+          "document_ref": "Q3",
+          "document_text": "Was a biopsy performed, and what did the report say? (Benign or malignant)"
+        },
+        {
+          "id": "size_and_medicines",
+          "question": "What is the current size, and are you taking any hormonal medication?",
+          "type": "text",
+          "ask_if": {
+            "question": "management",
+            "any_of": ["Medical", "Observation"]
+          },
+          "document_ref": "Q3"
+        },
+        {
+          "id": "consultation_and_status",
+          "question": "When was your last consultation or scan, and what is the current status?",
+          "type": "text",
+          "document_ref": "Q4",
+          "document_text": "When was your last consultation/scan, and what is the current status?"
+        }
+      ]
+    },
+    {
+      "id": "pregnancy",
+      "title": "Pregnancy (Current or Recent)",
+      "names": ["pregnant", "pregnancy"],
+      "category": "Gynaecological & Pregnancy (Females Only)",
+      "icd10": ["O00-O99", "Z33"],
+      "applies_to": "female",
+      "document_ref": "14.2",
+      "questions": [
+        {
+          "id": "weeks_or_due_date",
+          "question": "How many weeks or months pregnant are you currently, or what is your expected due date?",
+          "type": "text",
+          "document_ref": "Q1",
+          "document_text": "How many weeks/months pregnant are you currently (or what is your expected due date)?"
+        },
+        {
+          "id": "complications",
+          "question": "Have there been any complications, for example gestational diabetes, high BP or preeclampsia, bleeding, or thyroid issues?",
+          "type": "text",
+          "document_ref": "Q2",
+          "document_text": "Have there been any complications? (e.g., gestational diabetes, high BP/preeclampsia, bleeding, thyroid issues)"
+        },
+        {
+          "id": "previous_deliveries",
+          "question": "Have you had any previous deliveries?",
+          "type": "yes_no",
+          "added": true
+        },
+        {
+          "id": "delivery_type",
+          "question": "Were they normal or C-section?",
+          "type": "multi_choice",
+          "options": ["Normal", "C-section"],
+          "ask_if": {
+            "question": "previous_deliveries",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q3",
+          "document_text": "Were they Normal or C-section? Any complications?"
+        },
+        {
+          "id": "delivery_complications",
+          "question": "Were there any complications?",
+          "type": "text",
+          "ask_if": {
+            "question": "previous_deliveries",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q3",
+          "document_text": "Were they Normal or C-section? Any complications?"
+        }
+      ]
+    },
+    {
+      "id": "tuberculosis",
+      "title": "Tuberculosis (TB)",
+      "names": ["tuberculosis", "TB"],
+      "category": "History of Infections",
+      "icd10": ["A15-A19"],
+      "document_ref": "15.1",
+      "questions": [
+        {
+          "id": "type_and_site",
+          "question": "What was the type and site of TB: pulmonary, in the lungs, or extra-pulmonary, such as lymph node or spine?",
+          "type": "text",
+          "document_ref": "Q1",
+          "document_text": "What was the type/site of TB? (Pulmonary/lungs vs. extra-pulmonary/lymph node/spine)"
+        },
+        {
+          "id": "diagnosed_and_completed",
+          "question": "What was the date of diagnosis, and when was treatment completed?",
+          "type": "text",
+          "document_ref": "Q2"
+        },
+        {
+          "id": "course_duration",
+          "question": "What was the duration of the anti-TB medication course (AKT), for example 6 months or 9 months?",
+          "type": "text",
+          "document_ref": "Q3",
+          "document_text": "What was the duration of the anti-TB medication course (AKT)? (e.g., 6 months / 9 months)"
+        },
+        {
+          "id": "hospital_or_complications",
+          "question": "Were you hospitalized, or were there any complications or drug-resistant TB?",
+          "type": "multi_choice",
+          "options": ["Hospitalized", "Complications", "Drug-resistant TB", "None"],
+          "document_ref": "Q4",
+          "document_text": "Were you hospitalized, or were there any complications / drug-resistant TB?"
+        },
+        {
+          "id": "hospital_days",
+          "question": "For how many days?",
+          "type": "number",
+          "ask_if": {
+            "question": "hospital_or_complications",
+            "any_of": ["Hospitalized"]
+          },
+          "document_ref": "Q4"
+        },
+        {
+          "id": "follow_up_and_status",
+          "question": "What did your last follow-up X-ray or test show, and what is the current status?",
+          "type": "text",
+          "document_ref": "Q5",
+          "document_text": "What did your last follow-up X-ray/test show, and what is the current status?"
+        }
+      ]
+    },
+    {
+      "id": "fever_covid_dengue_typhoid",
+      "title": "Fever / COVID-19 / Dengue / Typhoid",
+      "names": ["fever", "COVID-19", "dengue", "typhoid"],
+      "category": "History of Infections",
+      "icd10": ["A01", "A90", "R50", "U07.1"],
+      "document_ref": "15.2",
+      "questions": [
+        {
+          "id": "diagnosis_and_date",
+          "question": "What was the exact diagnosis and date of episode?",
+          "type": "text",
+          "document_ref": "Q1"
+        },
+        {
+          "id": "care",
+          "question": "Were you treated as an inpatient, that is hospitalized, or as an outpatient (OPD)?",
+          "type": "single_choice",
+          "options": ["Inpatient", "Outpatient"],
+          "document_ref": "Q2",
+          "document_text": "Were you treated as an Inpatient (Hospitalized) or Outpatient (OPD)?"
+        },
+        {
+          "id": "inpatient_days",
+          "question": "How many days were you hospitalized?",
+          "type": "number",
+          "ask_if": {
+            "question": "care",
+            "any_of": ["Inpatient"]
+          },
+          "document_ref": "Q2"
+        },
+        {
+          "id": "icu_or_oxygen",
+          "question": "Were you admitted to the ICU, or did you need oxygen or ventilator support?",
+          "type": "yes_no",
+          "ask_if": {
+            "question": "care",
+            "any_of": ["Inpatient"]
+          },
+          "document_ref": "Q2"
+        },
+        {
+          "id": "icu_days",
+          "question": "For how many days?",
+          "type": "number",
+          "ask_if": {
+            "question": "icu_or_oxygen",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q2"
+        },
+        {
+          "id": "outpatient_medicines",
+          "question": "What medications were prescribed, and for how many days?",
+          "type": "text",
+          "ask_if": {
+            "question": "care",
+            "any_of": ["Outpatient"]
+          },
+          "document_ref": "Q2"
+        },
+        {
+          "id": "lingering_complications",
+          "question": "Did you have any lingering post-recovery complications?",
+          "type": "text",
+          "document_ref": "Q3"
+        },
+        {
+          "id": "status",
+          "question": "What is the current status: completely recovered or ongoing?",
+          "type": "single_choice",
+          "options": ["Completely recovered", "Ongoing"],
+          "document_ref": "Q4",
+          "document_text": "What is the current status? (Completely recovered / Ongoing)"
+        }
+      ]
+    },
+    {
+      "id": "hepatitis",
+      "title": "Hepatitis (A, B, C, D, E)",
+      "names": ["hepatitis A", "hepatitis B", "hepatitis C", "hepatitis D", "hepatitis E"],
+      "category": "History of Infections",
+      "icd10": ["B15-B19"],
+      "document_ref": "15.3",
+      "questions": [
+        {
+          "id": "type_and_diagnosed",
+          "question": "What was the specific type of Hepatitis and date of diagnosis?",
+          "type": "text",
+          "document_ref": "Q1"
+        },
+        {
+          "id": "course",
+          "question": "Was it acute and resolved, or chronic, that is carrier or ongoing?",
+          "type": "single_choice",
+          "options": ["Acute (resolved)", "Chronic (carrier/ongoing)"],
+          "document_ref": "Q2",
+          "document_text": "Was it acute (resolved) or chronic (carrier/ongoing)?"
+        },
+        {
+          "id": "treatment_and_result",
+          "question": "What treatment or antivirals were taken, and what was your latest viral load or LFT result?",
+          "type": "text",
+          "document_ref": "Q3",
+          "document_text": "What treatment/antivirals were taken, and what was your latest viral load / LFT result?"
+        },
+        {
+          "id": "hospital_or_liver_damage",
+          "question": "Was there any hospitalization or liver damage?",
+          "type": "text",
+          "document_ref": "Q4",
+          "document_text": "Any hospitalization or liver damage?"
+        }
+      ]
+    },
+    {
+      "id": "tobacco",
+      "title": "Tobacco / Smoking",
+      "names": ["tobacco", "smoking", "cigarettes", "bidi", "gutkha"],
+      "category": "Addiction / Abuse (Tobacco, Alcohol, Drugs)",
+      "icd10": ["F17", "Z72.0"],
+      "document_ref": "16.1",
+      "questions": [
+        {
+          "id": "form",
+          "question": "What form of tobacco: cigarettes, bidi, or chewing tobacco or gutkha?",
+          "type": "multi_choice",
+          "options": ["Cigarettes", "Bidi", "Chewing tobacco/gutkha"],
+          "document_ref": "Q1",
+          "document_text": "What form of tobacco? (Cigarettes, bidi, chewing tobacco/gutkha)"
+        },
+        {
+          "id": "quantity_and_years",
+          "question": "What is the quantity per day, and for how many years?",
+          "type": "text",
+          "document_ref": "Q2"
+        },
+        {
+          "id": "using_now",
+          "question": "Are you still using it, or have you stopped?",
+          "type": "single_choice",
+          "options": ["Still using", "Stopped"],
+          "document_ref": "Q3"
+        },
+        {
+          "id": "quit_date",
+          "question": "When did you quit?",
+          "type": "date",
+          "ask_if": {
+            "question": "using_now",
+            "any_of": ["Stopped"]
+          },
+          "document_ref": "Q3"
+        }
+      ]
+    },
+    {
+      "id": "alcohol_substances",
+      "title": "Alcohol / Substances",
+      "names": ["alcohol", "narcotics", "recreational drugs", "other addictive substances"],
+      "category": "Addiction / Abuse (Tobacco, Alcohol, Drugs)",
+      "icd10": ["F10-F19", "Z72.1"],
+      "document_ref": "16.2",
+      "questions": [
+        {
+          "id": "type_quantity_frequency",
+          "question": "What type of alcohol or substance, what quantity, and how frequently: daily, weekly, socially or occasionally?",
+          "type": "text",
+          "document_ref": "Q1",
+          "document_text": "What type of alcohol or substance, what quantity, and how frequently? (Daily / Weekly / Social / Occasional)"
+        },
+        {
+          "id": "since",
+          "question": "Since when?",
+          "type": "date",
+          "document_ref": "Q2",
+          "document_text": "Since when? (If quit: Exact date stopped)"
+        },
+        {
+          "id": "quit",
+          "question": "Have you quit?",
+          "type": "yes_no",
+          "added": true
+        },
+        {
+          "id": "quit_date",
+          "question": "What was the exact date you stopped?",
+          "type": "date",
+          "ask_if": {
+            "question": "quit",
+            "any_of": ["Yes"]
+          },
+          "document_ref": "Q2",
+          "document_text": "Since when? (If quit: Exact date stopped)"
+        },
+        {
+          "id": "treatment_or_liver",
+          "question": "Is there any history of de-addiction treatment, hospitalization, or liver issues?",
+          "type": "text",
+          "document_ref": "Q3",
+          "document_text": "Any history of de-addiction treatment, hospitalization, or liver issues?"
+        }
+      ]
+    },
+    {
+      "id": "dental",
+      "title": "Wisdom Teeth / Abscesses / Gingivitis",
+      "names": ["wisdom tooth", "dental abscess", "gingivitis"],
+      "category": "Dental Problems",
+      "icd10": ["K01", "K04.7", "K05"],
+      "document_ref": "17.1",
+      "questions": [
+        {
+          "id": "issue_and_date",
+          "question": "What is the specific dental issue and date?",
+          "type": "text",
+          "document_ref": "Q1"
+        },
+        {
+          "id": "surgery_or_extraction",
+          "question": "Was any surgery, extraction, or root canal done?",
+          "type": "text",
+          "document_ref": "Q2"
+        },
+        {
+          "id": "ongoing_problems",
+          "question": "Is there any ongoing infection, pain, or medication?",
+          "type": "text",
+          "document_ref": "Q3"
+        },
+        {
+          "id": "status",
+          "question": "What is the current status?",
+          "type": "text",
+          "document_ref": "Q4"
+        }
+      ]
+    }
+  ]
+}
