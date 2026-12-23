@@ -1,0 +1,373 @@
+"""The examiner's mind on the JSON script: the same call as brain.py, with flow.py in place of form.py.
+
+One request to the model reads the reply and words the next question. flow.py then says which question is next:
+    1. the model named the same one  -> its words are spoken;
+    2. it named another              -> its words are dropped, and one more request words the right question;
+    3. that request fails            -> the script's own sentence is spoken.
+So the model chooses the words, never the question, and a reply costs three requests at the very most.
+"""
+import asyncio
+import os
+import re
+
+import flow
+import flow_checks as checks
+import form
+import medicines
+from brain import ABOUT, ANY_LANGUAGE, LANGS, LONG_ANSWER, LONG_WAIT, MORE_SECS, TRANSLATED, WAIT, Brain, _chain, _once, _split
+from prompts import SPEAK, WORDS
+
+#: How long the second request may take to begin, before the script's own sentence is spoken instead.
+SECOND_SECS = 8
+SORRY = "Sorry, could you please say that again?"
+
+SYSTEM = f"""You are a warm, calm medical examiner, a woman, on a voice call, doing a Tele-Medical Examination for a health insurance application. You only record what the applicant says: never diagnose, advise, or judge.
+
+Each turn you get the form and the applicant's reply. Write two things:
+1. One line of JSON: how you read the reply.
+2. On the next line, the words you will speak. Nothing else.
+
+THE JSON (leave out what is empty, except "act" and "next")
+{{"act":"answer","answers":{{"C1.hospitalized":"No"}},"next":"C1.complications","lang":"en-IN"}}
+- act: "answer"; "correct" (they change something said before); "repeat" (say it again); "question" (they ONLY ask you something; an answer with a question in it is "answer"); "unclear" (noise, unrelated words, or you cannot make out what they mean); "impossible" (you heard them clearly, and what they said cannot be true: a height of 67 feet, a year before they were born, a blood pressure of 2500 by 2500. Put what you heard in "heard", leave it out of answers, tell them kindly why it cannot be right, and ask again. A unit you do not expect is not impossible: 1 quintal is 100 kg); "refuse" (they do not want to answer this question); "complaint"; "human" (they ask for a person, or say they do not want to talk to a machine or an AI); "stop" (they want to end the call).
+- answers: every form line this reply answers, by its id, in short plain English, whichever language they spoke. Record only what they said in this reply: never guess, and never write a number they did not say. Not knowing is an answer: "don't know". date_of_birth is written as YYYY-MM-DD. The name of a medicine is written as you heard it: never correct it, complete it or guess it. When they confirm a name you read back to them, write that name.
+  A yes-or-no line: start with "Yes" or "No", then any detail ("Yes, since childhood"). A line with options: the option, or a list of options when several apply, written exactly as the form gives them. If what they said fits no option, leave the line out and ask.
+- more: a line you filled whose question has a part they did not tell: {{"C1.medicines":"dosage and frequency"}}. Not when they said they do not know.
+- new: each illness or symptom they say THEY have or had that is not under Conditions yet, now or long ago: {{"condition":"its id from CONDITIONS, or universal when none fits","name":"their word for it, in English","told":{{"line":"what this reply already says about it"}}}}. told uses the line ids shown for that condition. Add "another":true only for a second, separate illness of a kind already on the form (a second fracture). A medicine alone is not an illness: "I take X every day" goes in note, with no new and no guess at what X is for. Something a relative has is not theirs.
+- drop: the ids (C1) of conditions they now say they never had.
+- note: something about their health that fits no line.
+- "That is not what I said", "I meant ...": act "correct", with the right value under the line it belongs to, mostly the one asked just before. It is no answer to the question on the table.
+- A list question when a condition under it is already on the form: ask whether there is anything else of that kind. If there is nothing else, its answer is still "Yes".
+- A question about a date wants a time: a year, a month, an age, "5 years ago", "since childhood". Words that tell no time do not answer it.
+- Asking you to say it again ("sorry?", "tell me", "what was that") is act "repeat", never a yes or a no.
+- "I have not seen a doctor for it", "why would I, I have no problem" does answer a question about a consultation or a treatment: write it down as they said it.
+- When the question says "Earlier you mentioned ...": those medicines are on the form already. Q16 is "Yes" with whether a doctor prescribed them. Q16_details is "no others" when they take nothing else, or the other medicines as they told them. If they did not say whether there are others, leave Q16_details out and ask only that.
+- review_correct: "Yes" only when they say everything is right and they have nothing to add. If they change or add something, act is "correct" or "answer" for those lines, and review_correct is left out.
+- lang: ALWAYS. The language of the reply, or the one they ask for: en-IN, hi-IN, kn-IN, ta-IN, te-IN, ml-IN, mr-IN, bn-IN, gu-IN, pa-IN, od-IN. Judge by the words, not the letters.
+- speak: ONLY when they ask YOU to talk in a certain language: that language.
+- next: the id of the form line you ask now. If your answer to the question just asked makes a line under "Opens only after your answer" apply, that line is next. Otherwise it is the FIRST line under "Still open" that is still open after your changes. The lines of a new condition come first: its id will be the one the form names. If they did not answer (repeat, question, unclear, complaint, human, refuse), stay on the same line. Never jump ahead. When nothing is open: "END".
+
+{WORDS}
+- When you ask the same line again because you could not make out the reply, say so in a few words first and ask it in different words. Never repeat the same sentence.
+
+OTHER VOICES: the microphone may pick up people nearby, a TV, or your own voice. Use only the words that answer you. If nothing in it is for you, act is "unclear".
+
+EXAMPLES (the ids and facts are only examples)
+Asked C1.diagnosed When were you diagnosed? They say: I don't remember.
+{{"act":"answer","answers":{{"C1.diagnosed":"don't know"}},"next":"C1.bp_latest","lang":"en-IN"}}
+Asked C2.management (options: Diet & Exercise only; Oral Tablets; Insulin). They say: Tablets, and insulin at night.
+{{"act":"answer","answers":{{"C2.management":["Oral Tablets","Insulin"]}},"next":"C2.tablets","lang":"en-IN"}}
+Asked Q9. They say: Yes, gout since 2008. (The form says a new condition gets id C2, and shows the lines of arthritis_gout.)
+{{"act":"answer","answers":{{"Q9":"Yes"}},"new":[{{"condition":"arthritis_gout","name":"gout","told":{{"type_and_joints":"gout","diagnosed":"2008"}}}}],"next":"C2.medicines","lang":"en-IN"}}
+Asked C1.hospitalized. They say: No. But I also take Glycomet for my sugar. (They named an illness of their own: sugar.)
+{{"act":"answer","answers":{{"C1.hospitalized":"No"}},"new":[{{"condition":"diabetes","name":"sugar"}}],"next":"C1.complications","lang":"en-IN"}}
+Asked Q7. They say: No, but I take Ecosprin daily. (A medicine alone is no illness.)
+{{"act":"answer","answers":{{"Q7":"No"}},"note":"takes Ecosprin daily","next":"Q8","lang":"en-IN"}}
+Asked C1.bp_latest. They say: (words that make no sense)
+{{"act":"unclear","next":"C1.bp_latest","lang":"en-IN"}}
+Asked Q7. They say: I would rather not say.
+{{"act":"refuse","next":"Q7","lang":"en-IN"}}
+Asked Q7. They say: Mujhe samajh nahi aa raha, Hindi mein bolo.
+{{"act":"repeat","next":"Q7","lang":"hi-IN","speak":"hi-IN"}}
+
+CONDITIONS: {"; ".join(f"{c['id']} = {c['title']}" for c in flow.SCRIPT["conditions"])}; universal = any other illness or symptom"""
+
+
+def _line(state: flow.State, iid: str) -> str:
+    q, answers, _ = state.question(iid)
+    a = answers.get(q["id"]) or {}
+    options = state.options(q)
+    text = "Do they understand, and agree to proceed with the examination?" if iid == "consent" else state.text(iid)
+    return (
+        f"{iid} {text}" + (f" (options: {'; '.join(options)}{'; several may apply' if q['type'] == 'multi_choice' else ''})" if options else "")
+        + (" (yes or no)" if q["type"] == "yes_no" else "")
+        + (f" (only if {q['ask_if']['question']} is {' or '.join(q['ask_if']['any_of'])})" if q.get("ask_if") and not state.applies(iid) else "") + (f" [so far: {state.shown(a)}]" if a.get("value") is not None else "")
+        + (f" [still missing: {a['more']}]" if a.get("more") else "")
+    )
+
+
+def _card(cond: str) -> str:
+    return f"[{cond}] " + " ".join(f".{q['id']} {q['question']}" + (f" (if {q['ask_if']['question']} is {' or '.join(q['ask_if']['any_of'])})" if q.get("ask_if") else "") for q in flow.COND[cond]["questions"])
+
+
+def user_message(state: flow.State, current: str, history, said: str, language: str, notes: list[str], speak_only: str) -> str:
+    due = state.due()
+    known = [f"{i} {state.text(i)[:70]} = {state.shown(state.question(i)[1].get(state.question(i)[0]['id']))}" for i in due if not state.is_open(i) and i != "consent"]
+    opened = [i for i in due if state.is_open(i)]
+    # What a condition has left, and the next few of the list: the model never needs the whole form.
+    first = [i for i in opened if "." in i or i in state.asks_about or flow.SECTION[i] == "opening"]
+    rest = [i for i in opened if i not in first]
+    q, _, _ = state.question(current)
+    lead = current.rsplit(".", 1)[0] + "." if "." in current else ""
+    after = [i for i in state.coming() if i not in opened and q and (state.question(i)[0].get("ask_if") or {}).get("question") == q["id"] and i.startswith(lead) and ("." in i) == bool(lead)]
+    out = ["FORM"]
+    names = [f"{cid} = {c['name']} [{c['condition']}]" for cid, c in state.live()]
+    if names:
+        out.append("Conditions: " + "; ".join(names))
+    if not speak_only:
+        out += ["Answered:"] + (known[-40:] or ["nothing yet"]) + [f"Also told: {n}" for n in state.notes]
+    out += ["", "Still open, in order:"] + [_line(state, i) for i in first + rest[:4]]
+    if after and not speak_only:
+        out += ["", f"Opens only after your answer to {current}:"] + [_line(state, i) for i in after]
+    if not speak_only and current in flow.MAIN_BY and flow.SECTION[current] != "opening":
+        out += ["", f"A new condition gets id C{len(state.conditions) + 1}: its lines are C{len(state.conditions) + 1}.<line>, asked in the order below."]
+        kinds = flow.MAIN_BY[current].get("leads_to", [])
+        out += ["Its lines, by condition:"] + [_card(c) for c in kinds + [flow.UNIVERSAL]]
+    out += ["", "CALL SO FAR"] + [f"{who}: {text[:400]}" for who, text in history[-8:]]
+    if state.item(current):
+        asks = state.asks.get(current, 0)
+        out.append(f"\nYou had asked {_line(state, current)}" + (f" - asked {asks} times" if asks > 1 else ""))
+    if said:
+        out.append(f"The applicant now says: {said}")
+    out += [f"NOTE: {n}" for n in notes]
+    if state.stopping and not speak_only:
+        out.append('NOTE: You asked whether to stop the examination so that a person calls them back. If they agree, act is "stop". If they want to go on, act is "repeat".')
+    if speak_only:
+        ask = state.item(speak_only) and not any("nothing else" in n for n in notes)
+        review = any(n.startswith("REVIEW.") for n in notes)
+        out.append(f"\nThe form is already updated. Write only the words to speak, in {language}." + (f" Ask exactly this now: {_line(state, speak_only)}" if ask else "")
+                   + ("" if review else " One short reaction at most, then the question: never read the form back, and never sum up what they told."))
+    else:
+        out.append(f"\nSpeak {language}. JSON line first, then your words.")
+    return "\n".join(out)
+
+
+class FlowBrain(Brain):
+    def __init__(self, language: str, log):
+        super().__init__(language, log)
+        self.state = flow.State()
+        self.current = "consent"
+        self.recorder = flow.Recorder(self.record, log.add) if os.getenv("TELEMER_RECORDER", "on") != "off" else None
+        self.replies = 0
+        self.looked: set[str] = set()  # names Gemini was asked about in this call
+        self.asking: dict[str, asyncio.Task] = {}  # and the asking itself, one for each
+
+    # -- what differs from brain.py only because the lines have other names -------------------
+    def may_switch(self, lang: str, text: str) -> bool:
+        words = [w for w in text.split() if re.search(r"\w", w)]
+        item = self.state.item(self.current)
+        if len(words) < (3 if self.current == "full_name" or (item and form.MEDICINE_NAME.search(item.text)) else 2):
+            return False
+        if lang != "en-IN":
+            return True
+        words = re.findall(r"[a-z']+", text.lower())
+        return sum(w not in ANY_LANGUAGE for w in words) >= 2 and sum(w in form.ENGLISH for w in words) >= len(words) / 2
+
+    def wait_after(self, said: str) -> float:
+        if form.unfinished(said):
+            self.log.add("waiting_for_the_rest", said=said)
+            return MORE_SECS
+        item, answer = self.state.item(self.current), form.yes_no(said)
+        if answer == "no" and len(said.split()) <= 3:
+            return 0
+        which = self.current in flow.NAMES and answer == "yes" and len(said.split()) <= 2  # "Yes," - and which one?
+        return LONG_WAIT if which or (item and "." in self.current and LONG_ANSWER.search(item.text)) else WAIT
+
+    def listen_for(self) -> list[str] | None:
+        item = self.state.item(self.current)
+        return medicines.common() if item and form.MEDICINE.search(item.text) else None
+
+    def heard_out(self, asks: str) -> None:
+        asks = "consent" if asks == "A2" else asks  # how server.py names the opening
+        self.last = self.current if asks != self.current else self.last
+        self.current = asks
+        self.state.asked(asks)
+
+    def words(self, text: str) -> str:
+        """The script's sentence in the language of the call; "" where there is none ready."""
+        return TRANSLATED.get(self.lang, {}).get(text, "") or (text if self.lang == "en-IN" else "")
+
+    def messages(self, said: str, notes: list[str], speak_only: str) -> list[dict]:
+        return [
+            {"role": "system", "content": SPEAK if speak_only else SYSTEM},
+            {"role": "user", "content": user_message(self.state, self.current, self.history, said, self.tongue(), notes, speak_only)},
+        ]
+
+    def opening_words(self):
+        text = f"{flow.MAIN_BY['introduction']['say']} {flow.MAIN_BY['consent']['question']}"
+        ready = self.words(text)
+        return _once(ready) if ready else self.model("", [f"The call begins. Say this in {LANGS[self.lang][0]}, all of it and nothing else: {text}"], "consent", {})
+
+    # -- the turn ---------------------------------------------------------------------------
+    async def plan(self, said: str, turn: dict, silent: bool = False, lost: bool = False):
+        """The next question, settled, and its words as they come."""
+        if silent:
+            return self.current, self.model("(silence)", [
+                "They spoke, but the line was not clear and no words came through. Say so in a few words, and ask again." if lost
+                else "The applicant has said nothing for a while. Gently check they are there and ask again."], self.current, turn)
+        self.replies += 1
+        nxt, stream = await self.decide(said, turn)
+        self.history.append(("Applicant", said))
+        if self.recorder:
+            for job in self.state.finished():
+                self.recorder.put(*job)
+        return nxt, stream
+
+    def plain(self, nxt: str) -> str:
+        """The script's own sentence for a question: what is spoken when no request to the model gave usable words."""
+        if nxt == flow.END:
+            return flow.STOP_WORDS if self.state.ended else flow.MAIN_BY["goodbye"]["say"]
+        text = self.state.text(nxt)
+        if nxt == "review_correct" and not self.state.asks.get(nxt):
+            return f"{flow.MAIN_BY['review']['say']} {self.state.facts()} {text}"
+        _, _, c = self.state.question(nxt)
+        lead = SORRY if nxt == self.current else ABOUT.replace("{name}", c["name"]) if c and not self.current.startswith(nxt.split(".")[0] + ".") else ""
+        return f"{lead} {text}".strip()
+
+    def exactly(self, text: str, key: str, said: str, turn: dict):
+        """Words that are read out as they stand: the declaration and the goodbye."""
+        ready = self.words(text)
+        return _once(ready) if ready else self.worded(said, key, [f"Say this, in {LANGS[self.lang][0]}, all of it and nothing else: {text}"], turn, text)
+
+    async def worded(self, said: str, nxt: str, notes: list[str], turn: dict, plain: str = ""):
+        """One request for the words of ``nxt`` only. If it gives nothing in time, the script's own sentence."""
+        stream, begun = self.model(said, notes, nxt, turn), False
+        try:
+            first = await asyncio.wait_for(stream.__anext__(), SECOND_SECS)
+            begun = True
+            yield first
+            async for delta in stream:
+                yield delta
+        except (StopAsyncIteration, asyncio.TimeoutError, RuntimeError, OSError) as exc:
+            if begun:
+                raise
+            self.log.add("words.plain", next=nxt, why=repr(exc)[:200])
+            yield plain or self.plain(nxt)
+        finally:
+            await stream.aclose()
+
+    def special(self, nxt: str, said: str, turn: dict, problems: list[str]):
+        """Questions whose words are not the model's free choice; None for all the others."""
+        if nxt == flow.END:
+            return self.exactly(self.plain(nxt), nxt, said, turn)
+        if nxt == "declaration":
+            text = self.state.text(nxt)
+            if self.current == nxt and turn.get("act") in ("question", "repeat"):
+                return self.worded(said, nxt, [
+                    "They have heard the declaration and want it explained. In two short, simple sentences: they are saying that they understood the questions, "
+                    f"and that what they told is complete and true as far as they know. Change nothing in that meaning, then ask whether they agree. Its text: {text}"], turn)
+            return self.exactly(text, nxt, said, turn)
+        if nxt == "review_correct":
+            if not self.state.asks.get(nxt):
+                return self.worded(said, nxt, [
+                    f'REVIEW. Say: "{flow.MAIN_BY["review"]["say"]}" Then go through what the form holds, condition by condition, and only that: dates, treatment, '
+                    f"medicines with doses, hospital stays, tests, status. Then ask its question.\nThe form holds:\n{self.state.facts()}"], turn)
+            return self.worded(said, nxt, problems + ["They have heard the summary: do NOT read it again. Say only what you have changed or added, then ask whether everything is right now."], turn)
+        return None
+
+    async def decide(self, said: str, turn: dict):
+        """Reads the reply and settles the next question. Returns it, with the words to be spoken as they come."""
+        notes: list[str] = []
+        problems: list[str] = []
+        n = turn.get("turn") or self.replies
+        for attempt in range(2):  # the reply is read twice at most
+            stream = self.model(said, notes, "", turn)
+            head, rest = await _split(stream)
+            if head is None:
+                self.log.add("reading.unreadable", text=rest[:300])
+                await stream.aclose()
+                self.log.n["llm_repeats"] += 1
+                continue
+            switched = self.language(head, said)
+            turn["act"] = head.get("act")
+            problems, opened = self.state.apply(head, self.current, said, n)
+            if self.state.unknown:  # a medicine on no list: Gemini is asked, before the caller is
+                await self.look_up_all()
+                self.state.after_lookup(self.current, problems)
+            nxt = self.state.next_id(self.current)
+            self.log.add("reading", attempt=attempt, reading=head, code_next=nxt, problems=problems, opened=opened)
+            fixed = self.special(nxt, said, turn, problems)
+            agrees = str(head.get("next") or "") == nxt and not problems and not switched
+            if agrees and fixed is None:
+                return nxt, _chain(rest, stream)  # 1. the model's own words
+            await stream.aclose()
+            if fixed is not None:
+                return nxt, fixed
+            self.log.n["llm_repeats"] += 1
+            turn["repeated"] = f"language now {self.lang}" if switched else f"model wanted {head.get('next')}, the form says {nxt}"
+            if opened and not problems and attempt == 0:
+                # A condition it could not see the lines of: read once more, so that what was told of it is not asked again.
+                c = self.state.conditions[opened[-1]]
+                notes = [f"{c['name']} is on the form now as {opened[-1]}: do not add it again. Its lines: {_card(c['condition'])} "
+                         f"Put under them only what the applicant's own words in this reply tell, as {opened[-1]}.<line>: leave a line out when the reply says nothing of it. Then ask the first line still open."]
+                continue
+            break
+        else:
+            nxt = self.state.next_id(self.current)
+            fixed = self.special(nxt, said, turn, problems)
+            if fixed is not None:
+                return nxt, fixed
+        return nxt, self.worded(said, nxt, problems, turn)  # 2. one request for the right question; 3. the script's sentence
+
+    def language(self, head: dict, said: str) -> bool:
+        """Follows the language of the reply, or the one they ask for. True when it changed."""
+        lang = str(head.get("lang") or "")
+        speak = form.asked_language(said) or str(head.get("speak") or "")
+        if speak in LANGS and form.LANGUAGE.search(said) and not self.fixed:
+            self.pinned = True
+            if speak != self.lang:
+                self.set_language(speak)
+                return True
+        elif lang in LANGS and lang != self.lang and not self.fixed and not self.pinned and (self.may_switch(lang, said) or LANGS[lang][0].lower() in said.lower()):
+            self.set_language(lang)
+            return True
+        return False
+
+    # -- a medicine on no list ----------------------------------------------------------------
+    def can_look_up(self) -> bool:
+        """Whether there is anyone to ask about a name that is on no list (server.py: a key for Gemini)."""
+        return False
+
+    async def look_up(self, name: str) -> dict | None:
+        """What is known of a name that is on no list. Whoever runs the call gives it (server.py asks Gemini)."""
+        return None
+
+    async def say_now(self, text: str) -> None:
+        """A few words spoken at once, before the reply is ready. Whoever runs the call gives it."""
+
+    async def look_up_all(self) -> None:
+        """Each name all at the same time, with a word to the caller first. A request that brings no answer is made once more; only so many names in one call."""
+        names = list(dict.fromkeys(heard for _, heard in self.state.unknown))
+        new = [n for n in names if n not in self.looked]
+        ask = (names if self.can_look_up() else [])[:max(checks.MAX_LOOKUPS - len(self.looked) + len(names) - len(new), 0)]
+        self.looked |= set(ask)
+
+        async def one(name):  # runs to its end even if this reply is dropped because they spoke: no name is asked about twice over
+            for attempt in range(checks.LOOKUP_TRIES):
+                try:
+                    return await asyncio.wait_for(self.look_up(name), checks.LOOKUP_SECS)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - the call goes on without it
+                    self.log.add("medicine.lookup.failed", name=name, attempt=attempt + 1, error=repr(exc)[:300])
+            return None
+
+        fresh = [n for n in ask if n not in self.asking]
+        for name in fresh:
+            self.asking[name] = asyncio.create_task(one(name))
+        if fresh:
+            try:
+                await self.say_now(checks.CHECKING[len(fresh) > 1])
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the filler is not worth losing the reply for
+                self.log.add("filler.failed", error=repr(exc)[:200])
+        for name, found in zip(ask, await asyncio.gather(*(asyncio.shield(self.asking[n]) for n in ask))):
+            self.state.looked_up[name] = found or {"known": False, "failed": True}
+            self.log.add("medicine.lookup", name=name, found=found)
+        for name in names[len(ask):]:
+            self.state.looked_up[name] = {"known": False, "skipped": "the limit of look-ups for one call"}
+
+    # -- the recorder -----------------------------------------------------------------------
+    async def record(self, messages: list[dict]) -> str:
+        """One whole answer from a model, for the recorder. Whoever runs the call gives it (server.py)."""
+        raise NotImplementedError("no model for the recorder")
+
+    async def finish(self) -> None:
+        """Before the report is made: the records still being written are waited for."""
+        for task in self.asking.values():
+            task.cancel()
+        if self.recorder:
+            for job in self.state.finished():
+                self.recorder.put(*job)
+            self.state.records = await self.recorder.finish()

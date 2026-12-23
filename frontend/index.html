@@ -249,7 +249,12 @@ function show(r, all) {
   }
   const label = {name: "Name", date_of_birth: "Date of birth", gender: "Gender", height: "Height", weight: "Weight"};
   table("Applicant", Object.entries(r.applicant).filter(x => all || x[1]).map(([k, v]) => ({question: label[k], answer: v})));
-  for (const c of r.conditions) table(c.name + (c.withdrawn ? " (taken back)" : ""), all ? c.answers.filter(seen) : c.answers.filter(x => x.status !== "skipped"));
+  const plain = v => Array.isArray(v) ? v.map(x => typeof x === "string" ? x : Object.values(x).filter(Boolean).join(", ")).join("; ") : String(v);
+  for (const c of r.conditions) {
+    table(c.name + (c.withdrawn ? " (taken back)" : ""), all ? c.answers.filter(seen) : c.answers.filter(x => x.status !== "skipped"));
+    // The recorder's tidy fields (the JSON script only): made after the call, from the answers above.
+    if (all && c.record && !c.record.failed) table(c.name + ": in short", Object.entries(c.record).filter(([k, v]) => k !== "based_on" && v && v.length).map(([k, v]) => ({question: k.replace(/_/g, " "), answer: plain(v)})));
+  }
   table("Screening questions", r.screening.filter(seen)); table("Other information", r.additional.filter(seen));
   if (r.consent || r.declaration) table("Consent", [{question: "Agreed to proceed", answer: r.consent}, {question: "Final declaration", answer: r.declaration}]);
   if (!$("form").children.length) $("form").append(el("p", "Answers appear here as they are saved.", "hint"));
