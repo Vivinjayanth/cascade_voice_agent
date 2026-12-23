@@ -16,7 +16,7 @@ Tests: `.venv\Scripts\python backend\test_app.py`
     calls/      the logs, on this computer only;  .env  your key, on this computer only
 
 In `backend`: `script.txt` the challenge's questions; `form.py` the rules and what is asked next; `medicines.py` what a medicine is for; `prompts.py` what the model is
-told; `brain.py` what to say next; `call_log.py` logs and cost; `reload.py` the restart after a change; `server.py` the call; `test_app.py` tests (no key, no cost).
+told; `speech.py` unfinished sentences, spelled words, dates; `brain.py` what to say next; `call_log.py` logs and cost; `reload.py` the restart after a change; `server.py` the call; `test_app.py` tests (no key, no cost).
 
 Logs: `calls/calls.csv` has one line a call. Each call has a folder: `log.jsonl` (every event, prompt, model output and
 timing), `summary.json` (cost, API calls, delays), `report.json` (the medical report). They hold health answers: do not share them.
@@ -44,12 +44,17 @@ All these are plain text: read them, and correct them by hand where a native spe
 
 All 11 languages are prepared. The translations are machine-made: a native speaker should read each file in `backend/languages` before real use.
 
+## Someone who does not want to answer
+She says why it is needed and asks whether to note that they prefer not to. The line is then "Declined to answer": never a yes or a no, and flagged. If they answer later, that counts.
+
 ## Medicines
 `medicines.json` (681 medicines, each once, with its other names) says what each is for. `build_medicines.py` made it from official lists (links at its top).
 The app looks medicines up on this computer only and never online.
 - A medicine that is never for the illness they named is asked about once, then flagged.
 - A medicine for an illness nobody told of ("Glycomet") brings up one question: "Have you ever been diagnosed with diabetes?" A yes opens its follow-ups.
-- A name close to a known one ("Amlo Difeen") is flagged with the likely name, never changed.
+- A name that sounds like a known one ("glyco met") is read back: "I heard Glycomet. Is that right?" One on no list is asked for again, or to be spelled. Spelled letters
+  are understood in English, Hindi and Kannada. What is still unknown is kept as they said it and flagged. (Without `brands.json`, a name on no list is not asked about.)
+- One they have told already is not asked for again: "You mentioned Metformin 500 mg. Is that for your diabetes, and do you take anything else for it?"
 
 **Brand names are not in this repository**: the official list may be passed on within India only. To have them, download "Common Drug Codes for India
 (Flat Files Package)" from https://www.nrces.in/services/national-releases, unpack it, and run `backend/build_medicines.py` as its first lines say. It makes `brands.json`

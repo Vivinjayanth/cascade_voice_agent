@@ -233,7 +233,7 @@ function table(title, rows) {
   if (!rows.length) return;
   $("form").append(el("h2", title)); const t = el("table");
   for (const r of rows) {
-    const tr = el("tr"), a = el("td", r.answer || (r.status === "unanswered" ? "Not answered" : "-"));
+    const tr = el("tr"), a = el("td", r.answer || (r.status === "refused" ? "Declined to answer" : r.status === "unanswered" ? "Not answered" : "-"));
     if (r.needs_review) a.append(el("span", "Check: " + r.needs_review, "flag"));
     if (r.corrected_from && r.corrected_from.length) a.append(el("span", "Corrected from: " + r.corrected_from.join(", "), "flag"));
     tr.append(el("td", r.question), a); t.append(tr);
@@ -242,7 +242,7 @@ function table(title, rows) {
 }
 function show(r, all) {
   $("form").replaceChildren();
-  const seen = x => all ? x.status !== "skipped" : x.answer || x.status === "unanswered";
+  const seen = x => all ? x.status !== "skipped" : x.answer || x.status === "unanswered" || x.status === "refused";
   if (all && r.needs_review.length) {
     const d = el("div", "", "review"), u = el("ul"); d.append(el("b", "Needs a person to check (" + r.needs_review.length + ")"));
     for (const x of r.needs_review) u.append(el("li", x)); d.append(u); $("form").append(d);

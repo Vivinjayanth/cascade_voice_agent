@@ -162,6 +162,20 @@ async def call_broken(fake):
     assert sum(" ".join(t.split()) == "Asking again, all right?" for t in fake.spoken) == 2 and seen[-1]["report"]["consent"] == "" and count(seen, "error") == 1, fake.spoken
 
 
+async def call_refused(fake):
+    """They would rather not give their name: asked about once, noted, and the call goes on."""
+    good = obedient(ANSWERS)
+    fake.brain = lambda cur, said, msg: json.dumps({"act": "refuse", "next": cur}) + "\nAll right." if "rather not" in said and "JSON line first" in msg else good(cur, said, msg)
+
+    async def talk(line, seen):
+        for n, text in enumerate(("yes", "I'd rather not say", "yes, that is fine")):
+            await quiet(seen, n + 1); await line.send_json({"t": "typed", "text": text})
+        await quiet(seen, 4); await line.send_json({"t": "end"})
+    end = (await ring(talk))[-1]
+    assert [t["next"] for t in log_of(end) if t["event"] == "turn"] == ["A3", "A3", "A4"] and any("Is it all right if I note" in r for r in fake.requests)
+    assert end["report"]["applicant"]["name"] == "" and any("declined to answer" in r for r in end["report"]["needs_review"]), end["report"]["needs_review"][:3]
+
+
 async def call_dropped(fake):
     """The page goes away in the middle: what was told is still written down."""
     fake.brain = obedient(ANSWERS); before = set(call_log.CALLS.glob("2*"))
@@ -184,7 +198,7 @@ async def other_site(_):
         assert r.status == 403
 
 
-TESTS = (call_whole, call_spoken, call_noisy, call_silent, call_broken, call_dropped, other_site)
+TESTS = (call_whole, call_spoken, call_noisy, call_silent, call_broken, call_refused, call_dropped, other_site)
 
 
 async def main(names):

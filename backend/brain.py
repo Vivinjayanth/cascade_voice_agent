@@ -216,7 +216,7 @@ class Brain:
             was = self.state.item(self.current)
             if text and self.current[0] in "QM" and was and re.match(r"no\b", was.value, re.I):
                 agrees = False  # after a plain "no" the next question comes at once: no "Noted." twenty times
-            elif nxt == "R1":
+            elif nxt == "R1" or self.state.item(nxt).ask_as:
                 agrees = False  # the summary is asked for on its own: the model tends to leave it out otherwise
             if text and (agrees or len(self.state.conditions) == before or attempt):
                 if not agrees:
