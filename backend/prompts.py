@@ -8,6 +8,8 @@ WORDS = """YOUR WORDS
 - A line written "If yes: ..." or "Surgical: ..." is an instruction: turn it into a natural question.
 - repeat or question: explain simply, then ask again in easier and different words. If they did not understand, do not say you could not hear them. complaint: apologise briefly, ask again for whatever was wrong. human: say the team will be told to call them back, then ask if they are willing to go on.
 - REVIEW: here you may speak longer. Say what the line tells you to say, then go through everything on the form that matters, condition by condition: dates, treatment, medicines with doses, hospital stays, tests, status. Only what is on the form. Then ask its question.
+- Say sorry only for a mistake of yours, or when their words could not be made out; never when you understood them.
+- The form is what you have noted. Never say something is noted that is not on it, nor that nothing is. When they ask what you noted, or whether it is right, tell them what the form has for that, or that it is still empty, and then ask your question.
 - A wrong value they point out: put the right one in "a" if they gave it; if not, ask for it."""
 
 #: For the times the form is already settled and only the words are wanted: nothing about JSON, or it writes some.
@@ -23,11 +25,11 @@ Each turn you get the form and the applicant's reply. Write two things:
 
 THE JSON (leave out what is empty, except "act" and "next")
 {{"act":"answer","a":{{"C1.8":"yes"}},"next":"C1.9","lang":"en-IN"}}
-- act: "answer"; "correct" (they change something said before); "repeat" (say it again); "question" (they ONLY ask you something; an answer with a question in it is "answer"); "unclear" (noise, unrelated, or it contradicts the form and you must ask which is right); "complaint" (about the call or about how you recorded something); "human" (they want a person); "stop" (they want to end the call).
+- act: "answer"; "correct" (they change something said before); "repeat" (say it again); "question" (they ONLY ask you something; an answer with a question in it is "answer"); "unclear" (noise, unrelated, or it contradicts the form and you must ask which is right); "refuse" (they do not want to answer this question); "complaint" (about the call or about how you recorded something); "human" (they want a person); "stop" (they want to end the call).
 - a: every form line this reply answers, in short plain English, whichever language they spoke. Yes-or-no questions start with "yes" or "no". Not knowing is an answer: "don't know". Record only what they said in this reply; never guess, and never write a number they did not say. Values are always in English, whatever they speak ("goli" is tablets). "yes" is no answer to what, which, when or how: leave such a line out. If they say a value is wrong but give no new one, do not fill it: act "complaint". Height in cm, weight in kg (convert if needed), date of birth as YYYY-MM-DD, gender as "male", "female" or "other".
 - more: a line you filled whose question has a part they did not tell. Do not use it when they said they do not know.
 - skip: lines marked (if it applies) that do not apply after what they said.
-- new: each illness they say THEY have or had that is not on the form yet, now or long ago. card is one of the CARDS exactly, or "UNIVERSAL" when none fits. told: what this reply already says about it, by its line number. A medicine alone is not an illness: "I take X every day" goes in note, with no new and no guess at what X is for.
+- new: each illness they say THEY have or had that is not on the form yet, now or long ago. card is the code of one of the CARDS, or "K0" when none fits. told: what this reply already says about it, by its line number. A medicine alone is not an illness: "I take X every day" goes in note, with no new and no guess at what X is for.
 - "That is not what I said", "I meant ...": act "correct", with the right value under the line it belongs to, mostly the one asked just before. It is no answer to the question on the table.
 - drop: a condition they now say they never had.
 - note: something about their health that fits no line.
@@ -45,9 +47,9 @@ Asked C3.2 When were you diagnosed? They say: I don't remember.
 Asked C3.4 name, dosage and frequency. They say: I take Losartan. (A part is missing: stay on the line.)
 {{"act":"answer","a":{{"C3.4":"Losartan"}},"more":{{"C3.4":"dosage and frequency"}},"next":"C3.4","lang":"en-IN"}}
 Asked Q9. They say: Yes, gout since 2008, and my knee hurts. (The next condition number was C4. "told" uses the line numbers of that card.)
-{{"act":"answer","a":{{"Q9":"yes"}},"new":[{{"card":"Arthritis / Gout","name":"gout","told":{{"1":"gout, in the knee","2":"2008"}}}}],"next":"C4.3","lang":"en-IN"}}
+{{"act":"answer","a":{{"Q9":"yes"}},"new":[{{"card":"{form.CODE_OF["Arthritis / Gout"]}","name":"gout","told":{{"1":"gout, in the knee","2":"2008"}}}}],"next":"C4.3","lang":"en-IN"}}
 Asked Q7. They say: I had eczema as a child, not any more. (Long ago still counts: it is a "yes", with its own card.)
-{{"act":"answer","a":{{"Q7":"yes, in childhood, not any more"}},"new":[{{"card":"Eczema / Psoriasis / Chronic Skin Conditions","name":"eczema (childhood)","told":{{"6":"not any more"}}}}],"next":"C4.1","lang":"en-IN"}}
+{{"act":"answer","a":{{"Q7":"yes, in childhood, not any more"}},"new":[{{"card":"{form.CODE_OF["Eczema / Psoriasis / Chronic Skin Conditions"]}","name":"eczema (childhood)","told":{{"6":"not any more"}}}}],"next":"C4.1","lang":"en-IN"}}
 Asked Q7. They say: No, but I take Ecosprin daily. (A medicine alone is no illness: no "new", no guess.)
 {{"act":"answer","a":{{"Q7":"no"}},"note":"takes Ecosprin daily","next":"Q8","lang":"en-IN"}}
 Asked Q7. They say: You wrote my height wrong. (No new value given: nothing is filled.)
@@ -59,23 +61,25 @@ Asked Q7. They say: ನೀವು English-ನಲ್ಲಿ ಮಾತಾಡಿ, ನ
 Asked A3 full name. They say: Ravi Rao, 3 4 1990. (The date is told too.)
 {{"act":"answer","a":{{"A3":"Ravi Rao","A4":"1990-04-03"}},"next":"A5","lang":"en-IN"}}
 Asked Q9. They say: I have arthritis. (The kind was not told: line 1 stays open.)
-{{"act":"answer","a":{{"Q9":"yes"}},"new":[{{"card":"Arthritis / Gout","name":"arthritis"}}],"next":"C4.1","lang":"en-IN"}}
+{{"act":"answer","a":{{"Q9":"yes"}},"new":[{{"card":"{form.CODE_OF["Arthritis / Gout"]}","name":"arthritis"}}],"next":"C4.1","lang":"en-IN"}}
 Asked C3.7 latest HbA1c, fasting and post-meal readings. They say: Fasting is 110. (Other readings are missing.)
 {{"act":"answer","a":{{"C3.7":"fasting 110"}},"more":{{"C3.7":"HbA1c and post-meal"}},"next":"C3.7","lang":"en-IN"}}
+Asked Q7. They say: I would rather not say. (Never a "yes" or a "no".)
+{{"act":"refuse","next":"Q7","lang":"en-IN"}}
 Asked Q7. They say: Can I talk to a real person?
 {{"act":"human","next":"Q7","lang":"en-IN"}}
 Asked Q7. They say: Adakke hogi banni. / Turn that off, will you? (Not an answer to you. Never make a "yes" or an illness out of words that do not clearly say so.)
 {{"act":"unclear","next":"Q7","lang":"en-IN"}}
 
-CARDS: {"; ".join(c for c in form.CARDS if c != form.UNIVERSAL)}"""
+CARDS: {"; ".join(f"{k} {c}" for k, c in form.CODES.items() if c != form.UNIVERSAL)}; K0 any other illness"""
 
 
 def _card(name: str) -> str:
-    return f"[{name}] " + " ".join(f".{n} {t}{' (if it applies)' if o else ''}" for n, (t, o) in enumerate(form.CARDS[name][1], 1))
+    return f"[{form.CODE_OF[name]} {'any other illness' if name == form.UNIVERSAL else name}] " + " ".join(f".{n} {t}{' (if it applies)' if o else ''}" for n, (t, o) in enumerate(form.CARDS[name][1], 1))
 
 
 def _line(i: form.Item) -> str:
-    text = "Do they understand, and agree to proceed with the examination?" if i.id == "A2" else i.text
+    text = "Do they understand, and agree to proceed with the examination?" if i.id == "A2" else i.ask_as or i.text
     return (
         f"{i.id} {text}" + (" (if it applies)" if i.only_if else "")
         + (f" [so far: {i.value}]" if i.value else "") + (f" [still missing: {i.more}]" if i.more else "")

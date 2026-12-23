@@ -13,7 +13,8 @@ import sys
 import aiohttp
 
 import form
-import server
+import brain
+import call_log
 
 TASK = """Translate these lines of a medical examination, spoken by a polite woman examiner on a phone call (she says "I" in the feminine form; the person she speaks to may be a man or a woman, so "you" takes the general respectful form, in Hindi आप ... रहे हैं / थे, never रही हैं / थीं), into {name}, in {name} script.
 Use simple everyday spoken {name} with the respectful "you", as people really talk. Common English medical words people use may stay, but written in {name} script: no English letters except short forms such as MRI, and no English word again in brackets.
@@ -32,19 +33,19 @@ Answer only with a JSON array of {n} strings, in the same order.
 
 
 def wanted(code: str) -> list[str]:
-    lines = [t for i, t, _ in form.FORM if i != "R1"] + [form.TEXTS["END"], form.TEXTS["STOP"], server.ABOUT] + [t for _, items in form.CARDS.values() for t, _ in items]
-    ready = lambda t: form.is_question(t) or t in form.TEXTS.values() or t == server.ABOUT
+    lines = [t for i, t, _ in form.FORM if i != "R1"] + [form.TEXTS["END"], form.TEXTS["STOP"], brain.ABOUT] + [t for _, items in form.CARDS.values() for t, _ in items]
+    ready = lambda t: form.is_question(t) or t in form.TEXTS.values() or t == brain.ABOUT
     return list(dict.fromkeys(t for t in lines if code != "en-IN" or not ready(t)))
 
 
 async def one(http, name: str, lines: list[str]) -> list[str]:
-    async with http.post(f"{server.API}/v2/chat/completions", headers={"api-subscription-key": server.api_key()}, json={
-        "model": server.LLM_MODEL, "temperature": 0.1, "max_tokens": 4000,
+    async with http.post(f"{brain.API}/v2/chat/completions", headers={"api-subscription-key": call_log.api_key()}, json={
+        "model": brain.LLM_MODEL, "temperature": 0.1, "max_tokens": 4000,
         "messages": [{"role": "user", "content": (SPOKEN if name == "English" else TASK).format(name=name, n=len(lines), lines=json.dumps(lines, ensure_ascii=False, indent=0))}],
     }) as r:
         text = (await r.json())["choices"][0]["message"]["content"]
     out = json.loads(text[text.index("["): text.rindex("]") + 1])
-    script = ("", 32, 126) if name == "English" else next(s for s in server.SCRIPTS if s[0] == next(k for k, v in server.LANGS.items() if v[0] == name) or (name == "Marathi" and s[0] == "hi-IN"))
+    script = ("", 32, 126) if name == "English" else next(s for s in brain.SCRIPTS if s[0] == next(k for k, v in brain.LANGS.items() if v[0] == name) or (name == "Marathi" and s[0] == "hi-IN"))
     english = lambda t: name != "English" and re.search(r"(?<![A-Za-z])[a-z]{4,}|\((?=[A-Za-z]*[a-z])[A-Za-z]+\)", t.replace("{name}", ""))  # read aloud twice, or in the wrong accent
     good = lambda src, t: isinstance(t, str) and not english(t) and any(script[1] <= ord(c) <= script[2] for c in t) and ("{name}" in t) == ("{name}" in src) and t.count(",") + 3 >= src.count(",")
     if len(out) != len(lines) or not all(good(a, b) for a, b in zip(lines, out)):
@@ -53,13 +54,13 @@ async def one(http, name: str, lines: list[str]) -> list[str]:
 
 
 async def main(codes: list[str]) -> None:
-    folder = server.HERE / "languages"
+    folder = call_log.HERE / "languages"
     folder.mkdir(exist_ok=True)
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90)) as http:
-        for code in codes or list(server.LANGS):  # English first: the others are made from it
-            file, name = folder / f"{code}.json", server.LANGS[code][0]
+        for code in codes or list(brain.LANGS):  # English first: the others are made from it
+            file, name = folder / f"{code}.json", brain.LANGS[code][0]
             done = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
-            english = server.HERE / "languages" / "en-IN.json"
+            english = call_log.HERE / "languages" / "en-IN.json"
             say = json.loads(english.read_text(encoding="utf-8")) if code != "en-IN" and english.exists() else {}
             left = [t for t in wanted(code) if t not in done]
             for size in (8, 4, 1, 1):  # what fails in a group is tried in smaller ones

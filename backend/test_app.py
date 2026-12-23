@@ -9,18 +9,22 @@ import tempfile
 import time
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 PAGE = int(os.getenv("TEST_PORT", "8778"))  # and the next one for the pretend Sarvam
 os.environ["SARVAM_URL"] = f"http://127.0.0.1:{PAGE + 1}"
 import aiohttp
 from aiohttp import web
 
+import brain
+import call_log
 import form
 import medicines
+import speech
 import server
 
-server.CALLS = Path(tempfile.mkdtemp())
-server.api_key = lambda: "test"
+call_log.CALLS = Path(tempfile.mkdtemp())
+call_log.api_key = server.api_key = lambda: "test"
 
 
 # -- the form -------------------------------------------------------------------------------
@@ -328,7 +332,7 @@ def test_the_mistakes_of_the_five_minute_call():
     s = bp(); last = line(s, "When was your last consultation"); s.asked(last.id)
     assert "not clear" in s.apply({"a": {last.id: "don't know"}, "lang": "en-IN"}, last.id, "Amanthago.")[0] and last.status == "open"
     s.apply({"a": {last.id: "don't know"}, "lang": "en-IN"}, last.id, "I don't know."); assert last.status == "done"
-    assert not medicines.nearly("Metformin and Glycomet for glycemic, and more") and not form.unfinished("AT.")
+    assert not medicines.doubts("Metformin and Glycomet for glycemic, and more") and not form.unfinished("AT.")
     # Asked about the medicine because of our doubt: the missing dose is still asked for.
     s = bp(); drug = line(s, "If yes: Name"); say(s, drug, "Metformin"); say(s, drug, "Metformin"); assert drug.more and drug.status == "open"
 
@@ -343,7 +347,7 @@ def test_medicines_are_checked_against_the_official_lists():
     for told in ("Amlodipine 5 mg once a day", "Telmisartan 40 mg daily", "Metoprolol 50 mg twice a day", "Paracetamol 500 mg once a day", "some green tablet, 1 daily"):
         s = bp(); assert not say(s, line(s, "If yes: Name"), told), told
         assert not any("They named" in r for r in s.report()["needs_review"]), told
-    s = bp(); drug = line(s, "If yes: Name"); say(s, drug, "Amlo Difeen, 5 mg, once a day"); assert "amlodipine" in drug.flag and "Amlo Difeen" in drug.value
+    s = bp(); drug = fill(s, "If yes: Name"); assert "I heard Amlodipine. Is that right" in say(s, drug, "Amlo Difeen, 5 mg, once a day")[0] and drug.status == "open"
 
     assert "acetaminophen" in medicines.TABLE["paracetamol"]["also"] and "acetaminophen" not in medicines.TABLE
     every = [n for n, m in medicines.TABLE.items() for n in [n, *m.get("also", [])]]; assert len(every) == len(set(every))  # one medicine, one entry
@@ -367,11 +371,177 @@ def test_a_medicine_brings_up_an_illness_nobody_told_of():
         assert not medicines.named(talk), medicines.named(talk)
 
 
+def answer(s, got, said, **k):
+    """The question on the table is asked, and answered with ``said``, which the model reads as ``got``."""
+    i = s.next_id(); s.asked(i)
+    return s.apply({"act": "answer", "a": {} if got is None else {i: got}, "lang": "en-IN", **k}, i, said)
+
+
+def fill(s, upto):
+    """Everything before the line that begins with ``upto`` is answered."""
+    while not (i := s.item(s.next_id())).text.startswith(upto):
+        i.asks, i.value, i.status = 1, "yes" if "regular medication" in i.text else "oral tablets" if "managing it" in i.text else "2019", "done"
+        s._follow_on(); s._told_medicine()
+    return i
+
+
+def test_they_need_not_answer():
+    """A refusal is no yes and no no: asked about once, kind, then noted for a person."""
+    for q, card in (("Q1", ""), ("A7", ""), ("C1.1", "bp")):
+        for reading in ({"act": "refuse"}, {"a": {q: "does not want to answer"}}, {"a": {q: "yes"}}, {"a": {q: "prefers not to say"}}, {"act": "unclear"}, {}):
+            s = bp() if card else at(q); s.asked(q)
+            p = s.apply(dict(reading), q, "I don't want to answer that."); assert "insurance application" in p[0] and s.next_id() == q and not s.item(q).value, (q, reading)
+            t = copy.deepcopy(s); t.asked(q); assert not t.apply({"a": {q: "yes"}}, q, "Yes, that's fine.") and t.item(q).status == "refused" and not t.item(q).value  # yes, note it
+            assert t.next_id() != q and any("declined to answer" in r for r in t.report()["needs_review"]) and not t.item(q).before
+            t = copy.deepcopy(s); t.asked(q); t.apply(dict(reading), q, "I said I'd rather not say."); assert t.item(q).status == "refused"
+            t = copy.deepcopy(s); t.asked(q); assert "willing" in t.apply({"a": {q: "no"}}, q, "No, I will answer.")[0] and t.next_id() == q and not t.item(q).value
+    t.asked(q); t.apply({"a": {q: "2018"}}, q, "In 2018."); assert t.item(q).value == "2018" and t.item(q).status == "done"
+    s = at("Q1"); s.apply({"act": "refuse"}, "Q1", "I'd rather not say"); s.asked("Q1")
+    s.apply({"a": {"Q1": "yes"}, "new": [{"card": "K1", "name": "high BP"}]}, "Q1", "Yes, I have high BP."); assert s.next_id() == "C1.1" and s.conditions[0].card == "Hypertension"
+    s = at("Q3"); s.item("Q2").asks, s.item("Q2").status, s.item("Q2").flag = 2, "refused", form.DECLINED  # said later after all
+    s.apply({"act": "correct", "a": {"Q2": "no", "Q3": "no"}}, "Q3", "No, and no to the one before."); assert s.item("Q2").value == "no" and s.item("Q2").before == [form.DECLINED] and not s.item("Q2").flag
+    s = at("Q16"); s.apply({"act": "refuse"}, "Q16", "I'd rather not say"); s.asked("Q16"); s.apply({"act": "refuse"}, "Q16", "I'd rather not say"); assert s.next_id() == "Q17"  # nor what comes after a yes
+    s = at("A2"); s.apply({"act": "refuse"}, "A2", "I'd rather not say"); s.asked("A2"); s.apply({"act": "refuse"}, "A2", "I'd rather not say"); assert s.ended
+    for t in ("मैं नहीं बताना चाहता", "nahi bataunga", "ನಾನು ಹೇಳಲ್ಲ", "I'd rather not say", "skip this question", "I will not tell you"):
+        assert form.REFUSES.search(t), t
+    for t in ("uh, did you skip the question?", "I don't know what to say", "I don't want to continue this call", "the doctor did not tell me", "I would not say it hurts much, just a little", "I don't take anything"):
+        assert not form.REFUSES.search(t), t
+
+
+def test_a_medicine_that_is_not_recognised_is_asked_about():
+    if "glycomet" not in medicines.NAMES:
+        return  # without the list of brands nobody can tell
+    def start():
+        s = at("M1"); s.apply({"a": {"M1": "yes"}}, "M1", "Yes."); return s, s.item("M1a")
+    s, d = start(); p = answer(s, "udarapa 5 mg once a day", "udarapa 5 mg once a day"); assert "I heard Udarapa. Could you please say the name again, or spell it" in p[0] and d.status == "open"
+    t = copy.deepcopy(s); d = t.item("M1a"); p = answer(t, "Dolo", "D O L O"); assert "I heard Dolo. Is that right" in p[0]; p = answer(t, "yes", "Yes."); assert not p and d.value == "Dolo 5 mg once a day" and d.status == "done" and not d.flag and d.before == ["heard as: udarapa 5 mg once a day"], (p, d)
+    t = copy.deepcopy(s); d = t.item("M1a"); assert not answer(t, "udarapa", "I said udarapa.") and d.value == "Udarapa 5 mg once a day" and "on no list" in d.flag and t.next_id() == "M2", d
+    t = copy.deepcopy(s); d = t.item("M1a"); answer(t, "Metformin 500 mg twice a day", "Metformin 500 mg twice a day"); assert d.value == "Metformin 500 mg twice a day" and "diabetes" in t.item(t.next_id()).text
+    for heard, meant in (("glyco met", "Glycomet"), ("ecospirin", "Ecosprin"), ("telmaa", "Telma"), ("thyro norm", "Thyronorm"), ("lozartan", "Losartan"), ("metaformin", "Metformin"), ("glime pride", "Glimepiride"), ("ग्लाइकोमेट", "Glycomet")):
+        s, d = start(); assert f"I heard {meant}. Is that right" in answer(s, heard + " 50 mg daily", heard + " 50 mg daily")[0], heard
+        t = copy.deepcopy(s); d = t.item("M1a"); assert not answer(t, None, "Yes.") and meant in d.value and "50 mg" in d.value and d.status == "done" and not d.flag, (heard, d)
+        d = s.item("M1a"); assert "spell" in answer(s, "no", "No.")[0] and d.status == "open", heard
+    for fine in ("Glycomet 500 mg twice a day", "a green tablet, 1 daily", "sleeping tablet, one at night", "don't know the name", "Paracetamol 500 mg, occasionally"):
+        s, d = start(); assert not answer(s, fine, fine), fine
+    # Told together with an illness, whose questions come first: flagged, for a "yes" would answer the wrong question.
+    s, d = start(); answer(s, "ecospirin 75 mg daily", "ecospirin 75 mg daily for my asthma", new=[{"card": "K8", "name": "asthma"}]); assert s.next_id() == "C1.1" and not d.check and "ecosprin" in d.flag
+    # Spelled: read back once, in any of these ways.
+    for said in ("It is D O L O 650, once a day", "डी ओ एल ओ 650, once a day", "ಡಿ ಓ ಎಲ್ ಓ 650, once a day"):
+        s, d = start(); assert "I heard Dolo. Is that right" in answer(s, "Dolo 650, once a day", said)[0], said
+        assert not answer(s, "yes", "Yes, right.") and d.value == "Dolo 650, once a day" and d.status == "done", (said, d)
+    assert speech.spelled("मेरा बी पी हाई है") == speech.spelled("5 mg, B P") == [] and speech.roman("डोलो") == speech.roman("ಡೋಲೋ") == "dolo"
+
+
+def test_a_medicine_told_before_is_not_asked_for_again():
+    s = bp(); s.item("Q2").value, s.item("Q2").status = "no", "done"; drug = fill(s, "If yes: Name")
+    answer(s, "Metformin 500 mg twice a day", "Metformin 500 mg twice a day"); answer(s, "Metformin 500 mg twice a day", "Metformin 500 mg twice a day"); assert drug.status == "done" and s.flags
+    q = fill(s, "You mentioned Metformin"); s.asked(q.id); s.apply({"a": {q.id: "yes"}}, q.id, "Yes."); assert s.conditions[1].card == "Diabetes"
+    line2 = fill(s, "Oral tablets"); assert s.script(line2.id) == "You mentioned Metformin 500 mg twice a day. Is that for your diabetes, and do you take anything else for it?" and form.is_question(s.script(line2.id))
+    for said, got, kept in (("Yes.", None, "Metformin 500 mg twice a day"), ("Yes, nothing else.", "yes, nothing else", "Metformin 500 mg twice a day"),
+                            ("Yes, and Glimepiride 1 mg daily.", "yes, Glimepiride 1 mg daily", "Metformin 500 mg twice a day; Glimepiride 1 mg daily")):
+        t = copy.deepcopy(s); assert not answer(t, got, said); d, b = t.item(line2.id), t.item(drug.id)
+        assert d.value == kept and d.status == "done" and b.status == "open" and not b.value and b.before == ["Metformin 500 mg twice a day"] and not any("not usually" in f for f in t.flags), (d, b, t.flags)
+        assert t.next_id() == b.id and "for your high blood pressure" in t.script(b.id)
+        assert not answer(t, "Amlodipine 5 mg once a day", "Amlodipine 5 mg once a day") and b.value.startswith("Amlodipine") and t.next_id()[:2] == "C2"
+    t = copy.deepcopy(s); answer(t, "no, I take Glimepiride 1 mg daily", "No, I take Glimepiride 1 mg daily"); assert "Glimepiride" in t.item(line2.id).value and t.item(drug.id).value.startswith("Metformin")
+    t = copy.deepcopy(s); answer(t, "no", "No."); assert t.next_id() == line2.id and t.item(line2.id).asks == 1 and not t.item(line2.id).ask_as
+
+
+def test_more_illnesses_are_asked_about():
+    def after(what):
+        s = at("M1"); s.apply({"a": {"M1": "yes"}}, "M1", "Yes."); answer(s, what, what); return s
+    for drug, illness in {"Levetiracetam 500 mg twice a day": "epilepsy or fits", "Sertraline 50 mg daily": "mental health", "Clopidogrel 75 mg daily": "heart", "Tamoxifen 20 mg daily": "cancer", "Thyroxine 50 mcg daily": "thyroid"}.items():
+        s = after(drug); assert illness in s.item(s.next_id()).text and form.is_question(s.item(s.next_id()).text), (drug, s.item(s.next_id()).text)
+    s = after("Sertraline 50 mg daily"); answer(s, "yes", "Yes."); assert s.conditions[0].card == "Mental Health Conditions" and s.conditions[0].name == "mental health condition"
+
+
+def test_cards_by_code():
+    for card in ("K5", "k5", "K5 Diabetes", "Diabetes", "diabetes"):
+        assert form.card_of(card) == "Diabetes"
+    assert form.card_of("K0") == form.card_of("K99") == form.card_of("Leprosy") == form.card_of(None) == "UNIVERSAL" and len(form.CODES) == len(form.CARDS)
+    s = at("Q3"); s.apply({"a": {"Q3": "yes"}, "new": [{"card": "K5", "name": "asthma"}]}, "Q3", "Yes, asthma."); assert s.conditions[0].card.startswith("Asthma")  # the name puts a wrong code right
+    assert f"{form.CODE_OF['Diabetes']} Diabetes" in brain.SYSTEM
+
+
+def test_sentences_that_go_on_and_dates_in_every_form():
+    for t in ("I take", "I have been taking", "Metformin a n d", "Metformin A.N.D.", "मुझे शुगर है और।", "मला शुगर आहे आणि", "எனக்கு சர்க்கரை ஆனால்", "నాకు షుగర్ ఉంది కానీ", "എനിക്ക് ഷുഗർ ഉണ്ട് പക്ഷേ",
+              "আমার সুগার আছে কিন্তু", "મને સુગર છે અને", "ਮੈਨੂੰ ਸ਼ੂਗਰ ਹੈ ਅਤੇ", "ମୋର ସୁଗାର ଅଛି ଏବଂ"):
+        assert form.unfinished(t), t
+    for t in ("My blood group is A.", "Yes, I take.", "Yes, I have been taking.", "I think so.", "এটা দরকার"):
+        assert not form.unfinished(t), t
+    assert set(speech.GOES_ON) == set(brain.LANGS) and all(speech.GOES_ON.values())
+    for t in ("5 3 2001", "5th March 2001", "fifth March two thousand one", "5 March 01", "05032001", "2001-03-05", "5 मार्च 2001", "५ मार्च २००१", "ಮಾರ್ಚ್ 5 2001", "15 March 2001, sorry, 5 March 2001", "5 March 2001, not 5 March 1991"):
+        assert form.said_date(t) == "2001-03-05", (t, form.said_date(t))
+    assert form.said_date("25 12 90") == "1990-12-25" and form.said_date("5 March 2001, no, 2002") == form.said_date("120 80 90") == ""
+
+
+def test_the_blunders_of_the_first_call_on_pipecat():
+    # A list always listened for turned a short "male" into a medicine; one word is no change of language, two are.
+    b = brain.Brain("", SimpleNamespace(add=lambda *a, **k: None)); b.current = "A5"; assert b.listen_for() is None
+    b.current = "M1a"; assert len(b.listen_for()) == 50
+    b.current = "Q3"
+    for lang, text, now in (("hi-IN", "नहीं", "en-IN"), ("hi-IN", "नहीं", "en-IN"), ("hi-IN", "नहीं है", "hi-IN"), ("en-IN", "No.", "hi-IN"), ("en-IN", "No, nothing.", "hi-IN"), ("en-IN", "Aapko samajh nahi aata", "hi-IN"),
+                            ("en-IN", "I don't have it", "en-IN"), ("kn-IN", "ಇಲ್ಲ", "en-IN"), ("kn-IN", "ನನಗೆ ಇಲ್ಲ", "kn-IN")):
+        b.follow_language(lang, text); assert b.lang == now, (text, b.lang)
+    b.current = "A3"; b.follow_language("hi-IN", "रवि राव"); assert b.lang == "kn-IN"  # a name has no language
+    # She waits: longest for a sentence that is not finished, not at all after a plain no.
+    b.current = "Q3"; assert b.wait_after("No, nothing.") == 0 < b.wait_after("I had some cough") < b.wait_after("Yes.") < b.wait_after("I take medicine for my")
+    b.current = "M1a"; assert b.wait_after("Dolo 650") == brain.LONG_WAIT
+
+    # "Okay" is no yes to a list of illnesses; and a "yes" that was misheard is taken back in one go.
+    s = at("Q5"); s.asked("Q5"); s.apply({"a": {"Q5": "yes"}}, "Q5", "Okay."); assert s.item("Q5").status == "open" and not s.item("Q5").value
+    for act, said, a in (("unclear", "Nahi nahi bola maine.", {}), ("correct", "No, I said I don't have any of those conditions. I think you misheard it.", {"C1.11": "yes"}), ("answer", "No.", {"Q5": "no"})):
+        s = at("Q5"); s.asked("Q5"); s.apply({"a": {"Q5": "yes"}}, "Q5", "Yes."); assert s.item("Q5").more
+        s.asked("Q5"); s.apply({"act": act, "a": a}, "Q5", said); assert s.item("Q5").value == "no" and s.item("Q5").status == "done" and s.next_id() == "Q6", (said, s.item("Q5"))
+    for said in ("No, why do you ask that?", "No, my weight is wrong", "No, I want to answer my gender first."):
+        s = at("Q5"); s.asked("Q5"); s.apply({"act": "unclear"}, "Q5", said); assert not s.item("Q5").value, said
+    s = at("Q5"); s.asked("Q5"); assert "want to end the call" in s.apply({"act": "refuse"}, "Q5", "I don't want to talk with you, yaar.")[0] and s.item("Q5").status == "open"
+    s = at("Q5"); s.asked("Q5"); s.apply({"act": "refuse"}, "Q5", "Na bolat."); assert not s.item("Q5").declined
+
+    # Questions to her are no failed tries, and a line about themselves can be gone back to.
+    s = at("A5"); g = s.item("A5"); tries = g.tries
+    for said in ("Why are you saying sorry for this?", "No, why are you sorry for my date of birth?"):
+        s.asked("A5"); s.apply({"act": "unclear", "a": {"A5": "why"}}, "A5", said); assert g.status == "open" and g.tries == tries and not g.value
+    s.asked("A5"); s.apply({"a": {"A5": "Amlokind"}}, "A5", "Amlokind."); assert not g.value
+    g.status = "unanswered"; assert s.next_id() == "A6"; s.asked("A6")
+    s.apply({"a": {"A6": "no, answer gender first"}}, "A6", "No, I want to answer my gender first."); assert s.next_id() == "A5" and not s.item("A6").odd
+    s.asked("A5"); s.apply({"a": {"A5": "male"}}, "A5", "Male."); assert s.next_id() == "A6"
+
+    # Height told where weight is asked is not the weight; "67 feet" may be 6 feet 7.
+    s.asked("A6"); assert "6 feet 7 inches" in s.apply({"act": "unclear"}, "A6", "I am around 67 feet.")[0] and not s.item("A6").value
+    s.item("A6").status = "unanswered"; s.asked("A7")
+    s.apply({"a": {"A7": "183 cm (5 feet 27 inches)"}}, "A7", "Right, so I am around one eighty three centimeters, five feet and twenty seven inch.")
+    assert s.item("A6").value.startswith("183 cm") and not s.item("A7").value and s.next_id() == "A7", (s.item("A6"), s.item("A7"))
+    s.asked("A7"); s.apply({"a": {"A7": "72 kg"}}, "A7", "72 kilos"); assert s.item("A7").value == "72 kg"
+    s = at("A6"); s.asked("A6"); s.apply({"a": {"A6": "5 feet 7 inches"}}, "A6", "Five feet seven"); assert s.item("A6").value == "170 cm"
+
+    # What the model makes up for lines nobody asked yet, and blood pressure told in words.
+    s = at("Q1"); s.asked("Q1"); s.apply({"a": {"Q1": "yes, high blood pressure"}, "new": [{"card": "K1", "name": "hypertension", "told": {"1": "high blood pressure"}}]}, "Q1", "Yes, I have high blood pressure.")
+    assert s.next_id() == "C1.1"; s.apply({"a": {"C1.2": "high blood pressure at diagnosis"}}, "Q1", "Yes, I have high blood pressure."); assert not s.item("C1.2").value
+    s.asked("C1.1"); s.apply({"a": {"C1.1": "2019", "C1.2": "150 by 95"}}, "C1.1", "In 2019, it was one fifty by ninety five."); assert s.item("C1.2").value == "150 by 95"
+    s.asked("C1.3"); assert "not a blood pressure" in s.apply({"a": {"C1.3": "three ninety six by one lakh"}}, "C1.3", "It was three ninety six by one lakh.")[0] and not s.item("C1.3").value
+    for t, d in {"one twenty by eighty": "120 by 80", "one twenty eighty": "120 80", "one hundred and thirty over ninety": "130 over 90", "one eighty three": "183", "one oh": "1 oh", "no one": "no 1", "one zero five": "105"}.items():
+        assert speech.digits(t) == d, (t, speech.digits(t))
+
+    # COVID told at the question about ear, nose and eyes: its own questions, then that one once more.
+    s = at("Q4"); s.asked("Q4"); s.apply({"a": {"Q4": "yes, COVID"}, "new": [{"card": "K35", "name": "COVID-19", "told": {"1": "COVID-19, 3 years ago"}}]}, "Q4", "Je COVID hoto."); assert s.next_id() == "C1.1" and not s.item("C1.1").value
+    for i in s.conditions[0].items:
+        i.status = "done"
+    assert s.next_id() == "Q4" and s.script("Q4"); s.asked("Q4"); s.apply({"a": {"Q4": "no"}}, "Q4", "No."); assert s.item("Q4").value == "no" and s.next_id() == "Q5"
+
+    # Two medicines, one of them spelled: the other one stays.
+    if "folitrax" in medicines.NAMES:
+        s = at("M1"); s.apply({"a": {"M1": "yes"}}, "M1", "Yes."); d = s.item("M1a")
+        assert "I heard Folitrax" in answer(s, "Udapa and FolitrakS", "The second is Folitrax, F O L I T R A C K S. Sorry, O L I T R A K S.")[0]
+        p = answer(s, "yes", "Yes."); assert "Udapa" in d.value and "Folitrax" in d.value and "I heard Udapa" in p[0], (p, d)
+        answer(s, "Udapa", "Udapa."); assert d.value.startswith("Udapa and Folitrax") and d.more == "dosage and how often" and s.next_id() == "M1a", d
+
+
 def test_every_line_can_be_said_in_every_language():
     import translate
-    for code, lines in server.TRANSLATED.items():
+    for code, lines in brain.TRANSLATED.items():
         assert not [t for t in translate.wanted(code) if not lines.get(t)], code
-    assert {"en-IN", "hi-IN", "kn-IN"} <= set(server.TRANSLATED)
+    assert {"en-IN", "hi-IN", "kn-IN"} <= set(brain.TRANSLATED)
 
 
 def test_the_language_they_ask_for():
@@ -391,7 +561,7 @@ def test_goodbye_is_checked_before_the_call_ends():
     assert s.next_id() == "Q5" and not s.ended
     s.apply({"act": "stop"}, "Q5", "Stop the call."); s.apply({"a": {"Q5": "yes"}}, "Q5", "Yes.")
     assert s.next_id() == "END"
-    assert server._clean("No, I understand.", True) == "I understand." and server._clean("No problem.", True) == "No problem."
+    assert brain._clean("No, I understand.", True) == "I understand." and brain._clean("No problem.", True) == "No problem."
 
 
 def test_words_from_the_room_are_not_an_illness():
@@ -467,7 +637,7 @@ class Fake:
     """Sarvam, pretended. ``brain`` answers an LLM request: (current question, reply, whole message) -> text."""
 
     def __init__(self):
-        self.brain, self.requests, self.spoken, self.stt, self.slow = None, [], [], None, 0
+        self.brain, self.requests, self.spoken, self.stt, self.slow, self.long, self.voices, self.told_stt = None, [], [], None, 0, False, [], []
 
     async def llm(self, request):
         body = await request.json()
@@ -494,17 +664,21 @@ class Fake:
         ws = web.WebSocketResponse(); await ws.prepare(request); text = ""
         async for m in ws:
             e = json.loads(m.data)
+            if e["type"] == "config":
+                self.voices.append(e["data"].get("language_code") or e["data"].get("target_language_code"))
             if e["type"] == "text":
                 text += e["data"]["text"] + " "
-                await ws.send_json({"type": "audio", "data": {"audio": base64.b64encode(b"\0" * 480).decode()}})
+                await ws.send_json({"type": "audio", "data": {"audio": base64.b64encode(b"\0" * (int(120000 * self.long) * 2 or 480)).decode()}})
             if e["type"] == "flush":
-                self.spoken.append(text.strip()); await ws.send_json({"type": "event", "data": {"event_type": "final"}})
+                self.spoken.append(text.strip()); text = ""; await ws.send_json({"type": "event", "data": {"event_type": "final"}})
         return ws
 
     async def hear(self, request):
         ws = web.WebSocketResponse(); await ws.prepare(request); self.stt = ws; self.asked_of_stt = dict(request.query)
-        async for _ in ws:
-            pass
+        await ws.send_json({"event": "session.begin", "request_id": "test"})
+        async for m in ws:
+            if m.type == aiohttp.WSMsgType.TEXT and "config.update" in m.data:
+                self.told_stt.append(json.loads(m.data))
         return ws
 
 
@@ -583,7 +757,7 @@ async def call_whole(fake):
     assert [a["status"] for a in r["conditions"][0]["answers"]].count("done") == 9
     assert not any("{" in t for t in fake.spoken)  # JSON the model wrote among the words is not read aloud
     ids = {t: i for i, t, _ in form.FORM} | {t: f"C1.{n}" for n, (t, _) in enumerate(form.CARDS["Diabetes"][1], 1)}
-    ids |= {server.TRANSLATED["en-IN"][t]: i for t, i in ids.items() if t in server.TRANSLATED["en-IN"]}
+    ids |= {brain.TRANSLATED["en-IN"][t]: i for t, i in ids.items() if t in brain.TRANSLATED["en-IN"]}
     asked = [i for t in fake.spoken for i in [next((v for k, v in ids.items() if t.endswith(k)), None) or (re.findall(r"Asking no(\S+)", t) or [""])[0]] if i and i != "A2" and i != "closing"]
     want = ["A3", "A4", "A5", "A6", "A7", "Q1", "Q2"] + [f"C1.{n}" for n in (1, 2, 3, 4, 7, 8, 9, 10, 11)]
     want += [q for n in range(3, 22) if n != 18 for q in ([f"Q{n}"] + ["Q16a", "Q16b"] * (n == 16))] + ["M1", "M2", "M3", "R1", "D1"]
@@ -594,7 +768,7 @@ async def call_whole(fake):
     assert {p.name for p in folder.iterdir()} == {"log.jsonl", "summary.json", "report.json"}
     log = [json.loads(x) for x in (folder / "log.jsonl").read_text(encoding="utf-8").splitlines()]
     assert sum(x["event"] == "llm" for x in log) == s["api_calls"]["llm"] and all("messages" in x for x in log if x["event"] == "llm")
-    assert (server.CALLS / "calls.csv").exists()
+    assert (call_log.CALLS / "calls.csv").exists()
 
 
 async def call_checks(fake):
@@ -636,7 +810,7 @@ async def call_spoken(fake):
         await hear(fake, "I agree", partial=True); await hear(fake, "I agree")
         await until(lambda: count(seen, "said", text="yes I agree"))
         fake.slow = 0; fake.hold = True
-        await until(lambda: count(seen, "audio_end", turn=3))
+        await until(lambda: count(seen, "audio_end", turn=2))
         assert seen[-1]["t"] and count(seen, "form", current="A2")
         await hear(fake, "America"); await hear(fake, "hmm"); await asyncio.sleep(0.1); assert not count(seen, "flush")
         await hear(fake, "wait my name", partial=True)
@@ -644,7 +818,7 @@ async def call_spoken(fake):
         fake.hold = False
         await hear(fake, "ನನ್ನ ಹೆಸರು ಪರೀಕ್ಷೆ", lang="kn-IN")
         await until(lambda: any("Speak Kannada" in r for r in fake.requests))
-        await until(lambda: count(seen, "audio_end", turn=4))
+        await until(lambda: count(seen, "audio_end", turn=3))
         await ws.send_json({"t": "end"})
     seen = await ring(fake, talk)
     end = seen[-1]
@@ -672,9 +846,9 @@ async def call_corrected(fake):
         await until(lambda: count(seen, "status", status="listening") and fake.stt)
         began = time.monotonic(); await hear(fake, "yes and"); await asyncio.sleep(0.3)
         assert not count(seen, "said"); await hear(fake, "I agree", partial=True); await answer("I agree", 2)
-        assert count(seen, "said", text="yes and I agree") == 1 and time.monotonic() - began < server.MORE_SECS + 1
+        assert count(seen, "said", text="yes and I agree") == 1 and time.monotonic() - began < 4
         await ws.send_json({"t": "end"})
-    seen = await ring(fake, talk); assert "keyterms" in fake.asked_of_stt and len(json.loads(fake.asked_of_stt["keyterms"])) == 50
+    seen = await ring(fake, talk); assert "keyterms" not in fake.asked_of_stt and fake.told_stt[-1]["keyterms"] is None
 
     said = {"breathing or respiratory": "I said no sugar", "You declare": "what does this mean"}
     fake.spoken.clear()

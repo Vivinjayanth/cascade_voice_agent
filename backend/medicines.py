@@ -5,6 +5,8 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
+from speech import NUMBERS, roman
+
 
 
 def _load(name: str) -> dict:
@@ -71,7 +73,7 @@ def uses(name: str) -> list[str]:
 
 def named(text: str) -> list[str]:
     """The medicines and brands in a text, each once, the longest name first: "Telma H", not "Telma"."""
-    words, out, n = re.findall(r"[a-z]+", text.lower()), [], 0
+    words, out, n = re.findall(r"[a-z]+", roman(text).lower()), [], 0
     while n < len(words):
         for size in (3, 2, 1):
             name = " ".join(words[n:n + size])
@@ -82,15 +84,59 @@ def named(text: str) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-@lru_cache(256)
-def nearly(text: str) -> tuple[tuple[str, str], ...]:
-    """What was heard and is no medicine, with the one it sounds like: ("amlo difeen", "amlodipine")."""
-    words, out = [w for w in re.findall(r"[a-z]+", text.lower()) if w not in ("and", "for", "the", "with", "my")], []
-    for said in words + [" ".join(p) for p in zip(words, words[1:])]:
-        joined = said.replace(" ", "")
-        if len(joined) >= 7 and said not in NAMES and not any(w in TABLE for w in said.split()) and (like := difflib.get_close_matches(joined, [n for n in TABLE if n[:4] == joined[:4]], 1, 0.68 if " " in said else 0.8)):
-            out.append((said, like[0]))
-    return tuple(out)
+def sound(name: str) -> str:
+    """How a name sounds, roughly: "Glyco Met" and "glikomet" are the same."""
+    t = re.sub(r"[^a-z]", "", name.lower())
+    for a, b in SAME_SOUND:
+        t = t.replace(a, b)
+    t = re.sub(r"(?<=[bcdfgjklmnpqrstv])h", "", re.sub(r"c(?=[ei])", "s", t).replace("c", "k"))
+    t = re.sub(r"(.)\1+", r"\1", t)
+    return t[:-1] if len(t) > 4 and t[-1] == "e" else t
+
+
+SAME_SOUND = (("ph", "f"), ("ck", "k"), ("ch", "k"), ("x", "ks"), ("th", "t"), ("q", "k"), ("ee", "i"), ("oo", "u"), ("ou", "u"), ("y", "i"), ("z", "s"), ("w", "v"))
+#: By sound: the medicines and the best-known brands, which may also be a letter or two off; every other brand must sound the same.
+KNOWN = {sound(n): n for n in reversed([*(b.lower() for b in BRANDS), *(n for n in TABLE if n[:2] != "s-")]) if n in NAMES}
+SOUNDS = {sound(n): n for n in sorted(NAMES, key=len, reverse=True) if len(n) > 4} | KNOWN
+
+
+@lru_cache(1024)
+def like(heard: str) -> str:
+    """The medicine that sounds like this: "glyco met" - "glycomet"; "" where none does."""
+    s = sound(heard)
+    if len(s) < 5:
+        return ""
+    return SOUNDS.get(s) or next((KNOWN[k] for k in difflib.get_close_matches(s, [k for k in KNOWN if k[0] == s[0] and abs(len(k) - len(s)) < 4], 1, 0.87)), "")
+
+
+#: What people say about a medicine without naming it. Together with the words of the questions, these are never taken for a name.
+PLAIN = set(
+    "white green blue yellow pink orange brown black purple round small little big large long short half full strip pack bottle box colour color colored coloured tablet tablets tab tabs pill pills "
+    "capsule capsules syrup drops drop injection injections inhaler inhalers spray cream ointment gel powder sachet painkiller painkillers antibiotic antibiotics vitamin vitamins supplement supplements "
+    "steroid steroids statin statins calcium iron zinc multivitamin ayurvedic ayurveda homeopathy homeopathic homeopathy herbal allopathic medicine medicines medication medications drug drugs dose doses "
+    "dosage milligram milligrams gram grams unit units water milk breakfast lunch dinner meal meals morning night evening afternoon bedtime sleeping sleep daily weekly monthly regular regularly sometimes "
+    "occasional required needed necessary doctor hospital prescribed prescription advised name names called something some other another same thing things kind type brand company generic local general "
+    "currently still only just maybe perhaps like mostly normal ordinary remember forgot exactly exact months month years year weeks week days alternate every before after empty stomach with without "
+    "thyroid sugar diabetes pressure heart cholesterol blood fever cold cough pain headache allergy asthma acidity gastric physiotherapy compression stockings birth control pills nothing none "
+    "more other others last next told tell mother father wife husband brother sister son daughter gives given gave buys bought from chemist shop clinic what when which this that these those there here where very much many same company "
+    "goli goliyan dawa dawai dawaiyan maatre matre subah shaam raat khana roz thirty forty fifty sixty seventy eighty ninety hundred thousand".split()
+) | set(NUMBERS) | set(re.findall(r"[a-z]+", Path(__file__).with_name("script.txt").read_text(encoding="utf-8").lower()))
+
+
+def doubts(text: str, plain=frozenset()) -> list[tuple[str, str]]:
+    """What was heard as the name of a medicine and is none, with the one it sounds like, or "": ("amlo difeen", "amlodipine"), ("udarapa", "").
+    ``plain``: more words that are never a name."""
+    out = []
+    for part in re.split(r"[,;.&+/]| and | plus | also ", roman(text).lower()):
+        words = re.findall(r"[a-z]+", part)
+        pairs = [p for p in (" ".join(w) for w in zip(words, words[1:])) if p not in NAMES and min(map(len, p.split())) > 2 and not any(w in PLAIN or w in plain or w in TABLE for w in p.split()) and like(p) and not all(w in NAMES for w in p.split())]
+        if pairs:  # "glime pride": one name in two pieces, though "pride" is a brand of its own
+            out.append((pairs[0], like(pairs[0])))
+        elif not named(part):
+            new = [w for w in words if len(w) > 3 and w not in PLAIN and w not in plain and not re.search(r"(?:ly|ing|ed)$", w)]
+            if new and (like(new[0]) or _local):  # without the list of brands, a name we do not know is most likely a brand
+                out.append((new[0], like(new[0])))
+    return list(dict.fromkeys(out))
 
 
 def telling(name: str) -> frozenset[str]:
