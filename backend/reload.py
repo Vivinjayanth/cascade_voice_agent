@@ -13,7 +13,7 @@ RESTART = 3  # the exit code that makes the .bat file start it again
 async def reload_when_changed() -> None:
     """New code is never left waiting behind an old window: between calls, a changed file restarts the server."""
     def files():  # listed each time: switching a git branch takes files away and brings others
-        found = [f for f in HERE.glob("*.py") if not f.name.startswith("test_")] + [HERE / "medicines.json", HERE / "script.txt"] + sorted((HERE / "languages").glob("*.json"))
+        found = [f for f in HERE.glob("*.py") if not f.name.startswith("test_")] + [HERE / "medicines.json", HERE / "script.txt", HERE / "telemer_script.json"] + sorted((HERE / "languages").glob("*.json"))
         return [(f.name, f.stat().st_mtime) for f in found]
 
     was = files()

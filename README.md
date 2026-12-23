@@ -33,6 +33,35 @@ settles who speaks. Double-click `Start Tele-MER Pipecat.bat` (port 8772; it can
 
 From another network it needs a TURN server: set `ICE_SERVERS` to a JSON list, such as `[{"urls":"turn:...","username":"...","credential":"..."}]`.
 
+## The call on the JSON script (new, not yet tried on a real call)
+`backend/telemer_script.json` holds the whole script: main questions, all 39 conditions with their follow-ups, branches and gender rules.
+Start with `TELEMER_FLOW=json` to run calls on it (Windows: `set TELEMER_FLOW=json` first). Without it, nothing changes.
+
+    backend/flow.py         what is known and what is asked next, from the JSON; the recorder       backend/test_flow.py   its tests (no key, no cost)
+    backend/flow_brain.py   the turn: one request reads the reply and words the next question
+
+- The model reads each reply and words the next question; `flow.py` decides which question it is. If the model named another one, its words are
+  dropped and one more request words the right question. If that gives nothing, the script's own sentence is spoken.
+- Each condition whose questions are answered is tidied into fields for the report (dates, medicines with doses, hospital stays) by one more
+  request, beside the call. `TELEMER_RECORDER=off` leaves that out.
+- A time that cannot be (before they were born, still to come, not in the calendar, longer than their life) is not saved: she says why and asks
+  again, three times at the most, then it is kept as said and flagged. A reply that could not be made out does not count as one of the three.
+  The same for a height, a weight or a blood pressure reading that no adult can have.
+- Medicines are looked up in `medicines.json` first. A name on no list is asked about at Gemini (`GEMINI_API_KEY` in `.env`), which answers from
+  what it knows itself: our lists are not shown to it. She says "Let me check this medicine." first. A request that brings no answer in six
+  seconds is made once more; ten names a call at the most (`MAX_LOOKUPS` in `flow_checks.py`, to be decided), and only the name is sent. What Gemini says is flagged for a person, never taken as fact; a
+  name it does not know either (or that it was not asked about, or did not answer in time) is asked for once more, then kept as heard. A name
+  they spell out letter by letter is taken as spelled, and they are not asked to spell it again. Answers are kept in `calls/medicines_looked_up.json`, so no name is asked twice.
+- `TELEMER_LLM=gemini` gives the reading of replies and the wording of questions (and the recorder) to Gemini (`gemini-3.6-flash`, least
+  thinking, `GEMINI_API_KEY` in `.env`) in place of Sarvam's model. Hearing and speaking stay with Sarvam. The applicant's words then go to
+  Google. Without the setting, or without the key, nothing changes.
+- When medicines were told with a condition, "are you taking any medicines?" becomes "Earlier you mentioned ... Were these prescribed by a doctor,
+  and are you taking any others?": they are never written down as taking none, and only what is new is asked for.
+- Half an answer that is completed later is put together and read back once ("fasting 17; around 90, is that right?").
+- Every call also leaves a `transcript.txt` beside its report, in both flows.
+- Someone who asks for a person, or does not want to talk to a machine, is asked once whether to stop; a yes ends the call.
+- The Pipecat version (`agent.py`) still runs on `script.txt`.
+
 ## The questions come from the document
 Nothing that is asked or read out is typed into the code. After a change to the challenge document:
 

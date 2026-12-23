@@ -7,6 +7,7 @@ import asyncio
 import base64
 import copy
 import json
+import os
 import time
 from urllib.parse import urlencode, urlparse
 
@@ -16,11 +17,34 @@ from aiohttp import web
 import form
 from brain import API, FILLER, LANGS, LLM_MODEL, MAX_HOLDS, PAUSE_MS, SILENT_SECS, V4, VOICE_AT, Brain, _once, language_of, phrases
 from call_log import PRICE, ROOT, Log, api_key
+from flow_brain import FlowBrain
+from flow_checks import gemini_key, gemini_medicine
 from reload import LIVE, STARTED, reload_when_changed
 
 PAGE = ROOT / "frontend" / "index.html"
 PORT = 8771
 SPARE_SECS = 25
+
+
+#: The model that reads the replies and words the questions. TELEMER_LLM=gemini gives that job to Gemini; hearing and speaking stay with Sarvam.
+GEMINI_CHAT = os.getenv("GEMINI_CHAT_URL", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")  # another address only in tests
+GEMINI_LLM = "gemini-3.6-flash"
+#: Rupees a token: $0.75, $0.075 (cached) and $3.75 a million tokens (Google's price page, 23 Dec 2026, valid to 31 Dec 2026), at about Rs 90 a dollar.
+GEMINI_PRICE = {"llm_in": 67.5 / 1e6, "llm_cached": 6.75 / 1e6, "llm_out": 337.5 / 1e6}
+
+
+def llm_name() -> str:
+    """The model in use. Read at each request, so no restart is needed; without a Gemini key it stays Sarvam."""
+    return GEMINI_LLM if os.getenv("TELEMER_LLM", "").lower() == "gemini" and gemini_key() else LLM_MODEL
+
+
+def llm_request(sarvam_key: str, messages: list[dict], temperature: float, max_tokens: int) -> tuple[str, dict, dict]:
+    """Where one streaming chat request goes: its address, headers and body. Both services answer in the same form."""
+    body = {"model": llm_name(), "messages": messages, "stream": True, "temperature": temperature, "max_tokens": max_tokens}
+    if body["model"] == GEMINI_LLM:
+        # It cannot be told not to think: "minimal" is the least, and the quickest. The token counts come only when asked for.
+        return GEMINI_CHAT, {"Authorization": f"Bearer {gemini_key()}"}, {**body, "reasoning_effort": "minimal", "stream_options": {"include_usage": True}}
+    return f"{API}/v2/chat/completions", {"api-subscription-key": sarvam_key}, body
 
 
 class Call(Brain):
@@ -200,13 +224,10 @@ class Call(Brain):
         self.log.n["llm"] += 1
         began, first, out, usage = time.monotonic(), None, "", None
         try:
-            async with self.http.post(
-                f"{API}/v2/chat/completions", headers={"api-subscription-key": self.key},
-                json={"model": LLM_MODEL, "messages": messages, "stream": True, "temperature": 0.2, "max_tokens": 900},
-                timeout=aiohttp.ClientTimeout(total=40, sock_read=12),
-            ) as r:
+            url, headers, body = llm_request(self.key, messages, 0.2, 900)
+            async with self.http.post(url, headers=headers, json=body, timeout=aiohttp.ClientTimeout(total=40, sock_read=12)) as r:
                 if r.status != 200:
-                    raise RuntimeError(f"LLM answered {r.status}: {(await r.text())[:300]}")
+                    raise RuntimeError(f"LLM answered {r.status}: {(await r.text()).replace(gemini_key() or '(none)', '(key)')[:300]}")
                 async for raw in r.content:
                     line = raw.decode("utf-8", "replace").strip()
                     if not line.startswith("data:") or line == "data: [DONE]":
@@ -425,7 +446,9 @@ class Call(Brain):
             self.task = asyncio.create_task(self.guarded(self.reply("", silent=True)))
 
     async def run(self) -> None:
-        self.log.add("call.start", language=self.lang, fixed=self.fixed, model=LLM_MODEL, prices=PRICE)
+        if llm_name() != LLM_MODEL:
+            self.log.price = {**PRICE, **GEMINI_PRICE}
+        self.log.add("call.start", language=self.lang, fixed=self.fixed, model=llm_name(), prices=self.log.price)
         await self.show_form()
         self.jobs += [asyncio.create_task(j) for j in (self.listen(), self.from_browser(), self.watch())]
         self.turn_no = 1
@@ -445,10 +468,86 @@ class Call(Brain):
         await asyncio.gather(*self.jobs, return_exceptions=True)
         if self.spare and not self.spare[1].closed:
             await self.spare[1].close()
+        if isinstance(self, FlowBrain):
+            await self.finish()  # the records still being written
         summary, report = self.log.close(self.state, self.reason, self.languages)
+        write_transcript(self.log.dir, self.history)
         await self.tell("ended", reason=self.reason, summary=summary, report=report, folder=str(self.log.dir))
 
 
+
+class FlowCall(Call, FlowBrain):
+    """The same call on the JSON script: flow.py and flow_brain.py in place of form.py and brain.py. Chosen with TELEMER_FLOW=json."""
+
+    def can_look_up(self) -> bool:
+        return bool(gemini_key())
+
+    async def look_up(self, name: str) -> dict | None:
+        """A medicine that is on no list: Gemini is asked. Only the name is sent."""
+        return await gemini_medicine(self.http, gemini_key(), name)
+
+    async def say_now(self, text: str) -> None:
+        """"Let me check this medicine.": spoken at once, while Gemini is asked. The question on the table stays the same, and is not counted as asked again."""
+        asked, voice, reader = self.state.asks.get(self.current, 0), None, None
+        try:
+            voice, reader = await self.say(text, None, None, {}, self.current)
+            await voice.send_json({"type": "flush"})
+            await asyncio.wait_for(reader, 15)
+        finally:
+            if reader and not reader.done():
+                reader.cancel()
+                await asyncio.gather(reader, return_exceptions=True)
+            if voice is not None and not voice.closed:
+                await voice.close()
+            self.state.asks[self.current] = asked
+            if self.audio_started:
+                self.history.append(("Agent", text))
+                await self.tell("agent", text=text, turn=self.turn_no)
+            self.audio_started = False  # the reply itself is still to come: its first sound settles what was asked
+
+    async def record(self, messages: list[dict]) -> str:
+        """One whole answer from the model, for the recorder: beside the call, and counted in its cost."""
+        self.log.n["llm"] += 1
+        began, first, out, usage = time.monotonic(), None, "", None
+        try:
+            url, headers, body = llm_request(self.key, messages, 0, 700)
+            async with self.http.post(url, headers=headers, json=body, timeout=aiohttp.ClientTimeout(total=20, sock_read=10)) as r:
+                if r.status != 200:
+                    raise RuntimeError(f"LLM answered {r.status}: {(await r.text()).replace(gemini_key() or '(none)', '(key)')[:300]}")
+                async for raw in r.content:
+                    line = raw.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:") or line == "data: [DONE]":
+                        continue
+                    chunk = json.loads(line[5:])
+                    usage = chunk.get("usage") or usage
+                    delta = ((chunk.get("choices") or [{}])[0].get("delta") or {}).get("content")
+                    if delta:
+                        first = first or time.monotonic()
+                        out += delta
+        finally:
+            self.log.llm(self.turn_no, messages, out, usage and (int(usage.get("prompt_tokens") or 0), int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0), int(usage.get("completion_tokens") or 0)), began, first)
+        return out
+
+
+def write_transcript(folder, history: list[tuple[str, str]]) -> None:
+    """transcript.txt beside the report: who said what, with the time from the start of the call at which each reply was answered."""
+    lines = ["[mm:ss] is the time from the start of the call at which the agent answered.", ""]
+    if history and history[0][0] == "Agent":
+        lines.append(f"[00:00] Agent: {history[0][1]}")
+    try:
+        for raw in (folder / "log.jsonl").read_text(encoding="utf-8").splitlines():
+            e = json.loads(raw)
+            if e.get("event") == "turn":
+                at = f"[{int(e['at'] // 60):02}:{int(e['at'] % 60):02}]"
+                lines += [f"{at} Applicant: {e['said'] or '(silence)'}", f"{at} Agent: {e['spoken']}"]
+        (folder / "transcript.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except (OSError, ValueError, KeyError):
+        pass  # the log itself is still there
+
+
+def call_kind():
+    """Which script a call runs on. Read at each call, so no restart is needed to change it."""
+    return FlowCall if os.getenv("TELEMER_FLOW", "").lower() == "json" else Call
 
 
 async def page(_request):
@@ -474,7 +573,7 @@ async def call(request):
     LIVE.add(browser)
     try:
         async with aiohttp.ClientSession() as http:
-            await Call(browser, http, key, request.query.get("language", "")).run()
+            await call_kind()(browser, http, key, request.query.get("language", "")).run()
     finally:
         LIVE.discard(browser)
     await browser.close()
@@ -489,6 +588,8 @@ def app():
 
 if __name__ == "__main__":
     print(f"Open http://localhost:{PORT} in Chrome or Edge.  Press Ctrl+C to stop.")
+    print("Calls run on " + ("telemer_script.json (TELEMER_FLOW=json)." if call_kind() is FlowCall else "script.txt. For the JSON script, start with TELEMER_FLOW=json."))
+    print(f"The model that reads the replies: {llm_name()}." + (" TELEMER_LLM=gemini is set, but GEMINI_API_KEY is missing: staying on Sarvam." if os.getenv("TELEMER_LLM", "").lower() == "gemini" and llm_name() == LLM_MODEL else ""))
     if not api_key():
         print(f"No key yet: add SARVAM_API_KEY to {ROOT / '.env'}")
     server = app()

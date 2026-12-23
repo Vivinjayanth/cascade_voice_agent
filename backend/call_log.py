@@ -44,6 +44,7 @@ class Log:
         self.n = {"llm": 0, "llm_repeats": 0, "llm_cancelled": 0, "tts": 0, "stt_connections": 0, "errors": 0, "interruptions": 0}
         self.use = {"prompt": 0, "cached": 0, "output": 0, "stt_seconds": 0.0, "bulbul:v4-flash": 0, "bulbul:v3": 0}
         self.estimated = False
+        self.price = PRICE  # server.py puts another model's prices here
 
     def add(self, event: str, **data) -> None:
         if not self.file.closed:
@@ -86,7 +87,7 @@ class Log:
         u = self.use
         parts = {
             "speech_to_text": u["stt_seconds"] / 60 * PRICE["stt_minute"],
-            "llm": (u["prompt"] - u["cached"]) * PRICE["llm_in"] + u["cached"] * PRICE["llm_cached"] + u["output"] * PRICE["llm_out"],
+            "llm": (u["prompt"] - u["cached"]) * self.price["llm_in"] + u["cached"] * self.price["llm_cached"] + u["output"] * self.price["llm_out"],
             "text_to_speech": sum(u[m] * PRICE[m] for m in ("bulbul:v4-flash", "bulbul:v3")),
         }
         total, mins = sum(parts.values()), max(time.monotonic() - self.start, 1) / 60

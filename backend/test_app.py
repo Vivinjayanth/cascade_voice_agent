@@ -765,7 +765,7 @@ async def call_whole(fake):
     assert fake.spoken[0].startswith("Hello! I am calling") and fake.spoken[-1].startswith("Thank you for taking the time")
     assert s["api_calls"]["llm_repeats"] <= 4 and s["cost_rupees"]["total"] > 0 and s["latency_ms"]["reply_delay"]["median"] > 0
     folder = Path(end["folder"])
-    assert {p.name for p in folder.iterdir()} == {"log.jsonl", "summary.json", "report.json"}
+    assert {p.name for p in folder.iterdir()} == {"log.jsonl", "summary.json", "report.json", "transcript.txt"}
     log = [json.loads(x) for x in (folder / "log.jsonl").read_text(encoding="utf-8").splitlines()]
     assert sum(x["event"] == "llm" for x in log) == s["api_calls"]["llm"] and all("messages" in x for x in log if x["event"] == "llm")
     assert (call_log.CALLS / "calls.csv").exists()
