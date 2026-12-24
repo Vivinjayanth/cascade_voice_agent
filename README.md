@@ -63,6 +63,14 @@ Start with `TELEMER_FLOW=json` to run calls on it (Windows: `set TELEMER_FLOW=js
   Rs 2 and 400 requests (`PRISM_CALL_RUPEES`, `PRISM_CALL_REQUESTS`); three failures in a row and it is left out for the rest of the call.
   `python backend/prism_replay.py` tries it on the calls already in `calls/`, with its own limit in rupees.
 - A reply cannot answer a yes-or-no question of the list that was not asked yet: every question of the script is asked in its turn.
+- "Just a second, let me recall" is not "I don't know": nothing is noted, she says they may take their time, and nobody asks "are you still
+  there?" for 30 seconds (`PATIENCE` in `flow_brain.py`).
+- When a sound stops her and speech to text finds no words in it, she says the same words again (twice at most for one reply).
+- When they go quiet at the summary or the declaration, the words are fixed ("Are you still there?" and the question): the model is not
+  asked, so it cannot sum up again from memory. A "yes" given before the summary was read out to its end is flagged.
+- The same illness is put on the form once, whatever the model says of "another" ("COVID" at one question, "COVID-19" at a later one).
+- "I don't know" closes an answer only when it is all they said: "Metformin 20 mg, and the dose of the other I don't know" is an answer,
+  and what is still missing is asked for once.
 - When medicines were told with a condition, "are you taking any medicines?" becomes "Earlier you mentioned ... Were these prescribed by a doctor,
   and are you taking any others?": they are never written down as taking none, and only what is new is asked for.
 - Half an answer that is completed later is put together and read back once ("fasting 17; around 90, is that right?").

@@ -23,6 +23,10 @@ from prompts import SPEAK, WORDS
 #: How long the second request may take to begin, before the script's own sentence is spoken instead.
 SECOND_SECS = 8
 SORRY = "Sorry, could you please say that again?"
+#: After "let me recall", nobody asks "are you still there?" for this long.
+PATIENCE = 30
+#: Said before the summary's question or the declaration when they have gone quiet: fixed words, so that the model never sums up again from memory.
+STILL_THERE, NOT_HEARD = "Are you still there?", "Sorry, I could not hear you."
 #: "Englishalli kelu", "English mein bolo": English asked for, in another language written in English letters.
 IN_ENGLISH = re.compile(r"\b(?:english|inglish)(?:alli|nalli|alle|lo|lona|la|le|il|mein|me|madhe|maa?|te)\b", re.I)
 
@@ -148,6 +152,8 @@ class FlowBrain(Brain):
         self.budget = prism.Budget()  # what the decision model may still cost in this call
         self.took_back: dict[str, int] = {}  # question -> the reply in which a second reading took its answer back: once a question
         self.opinions: dict = {}  # second opinions asked for in this reply, so that a reply read twice asks once
+        self.patient_until = 0.0  # they asked for a moment: no "are you still there?" before this (server.py)
+        self.is_summary = False  # what is being spoken is the summary at the end
         self.asking: dict[str, asyncio.Task] = {}  # and the asking itself, one for each
 
     # -- what differs from brain.py only because the lines have other names -------------------
@@ -183,6 +189,10 @@ class FlowBrain(Brain):
         self.current = asks
         self.state.asked(asks)
 
+    def heard_whole(self) -> None:
+        if self.is_summary:
+            self.state.summary_heard = True
+
     def words(self, text: str) -> str:
         """The script's sentence in the language of the call; "" where there is none ready."""
         return TRANSLATED.get(self.lang, {}).get(text, "") or (text if self.lang == "en-IN" else "")
@@ -201,6 +211,10 @@ class FlowBrain(Brain):
     # -- the turn ---------------------------------------------------------------------------
     async def plan(self, said: str, turn: dict, silent: bool = False, lost: bool = False):
         """The next question, settled, and its words as they come."""
+        if silent and self.current in ("review_correct", "declaration"):
+            # Nothing here is the model's to word: it summed up from memory once, and told what was never said.
+            self.is_summary = False
+            return self.current, self.exactly(f"{NOT_HEARD if lost else STILL_THERE} {self.state.text(self.current)}", self.current, "", turn)
         if silent:
             return self.current, self.model("(silence)", [
                 "They spoke, but the line was not clear and no words came through. Say so in a few words, and ask again." if lost
@@ -259,6 +273,7 @@ class FlowBrain(Brain):
             return self.exactly(text, nxt, said, turn)
         if nxt == "review_correct":
             if not self.state.asks.get(nxt):
+                self.is_summary = True
                 return self.worded(said, nxt, [
                     f'REVIEW. Say: "{flow.MAIN_BY["review"]["say"]}" Then go through what the form holds, condition by condition, and only that: dates, treatment, '
                     f"medicines with doses, hospital stays, tests, status. Then ask its question.\nThe form holds:\n{self.state.facts()}"], turn)
@@ -270,9 +285,11 @@ class FlowBrain(Brain):
         notes: list[str] = []
         problems: list[str] = []
         n = turn.get("turn") or self.replies
-        self.opinions = {}
+        self.opinions, self.is_summary = {}, False
         asked, line = self.state.question(self.current)[0], self.state.item(self.current)
-        second = asyncio.create_task(self.second("reply", *prism.about_reply(line.text, said, asked["type"] == "yes_no"))) if prism.mode() and said and line else None
+        # A list question with a condition already under it: "no" there means "nothing else", which only the model is told. No second reading of its yes or no.
+        yes_no = bool(asked) and asked["type"] == "yes_no" and not self.state.has_under(self.current)
+        second = asyncio.create_task(self.second("reply", *prism.about_reply(line.text, said, yes_no))) if prism.mode() and said and line else None
         for attempt in range(2):  # the reply is read twice at most
             stream = self.model(said, notes, "", turn)
             head, rest = await _split(stream)
@@ -287,6 +304,10 @@ class FlowBrain(Brain):
             turn["act"] = head.get("act")
             problems, opened = self.state.apply(head, self.current, said, n)
             problems += [told] if told else []
+            if self.state.waited == n:
+                self.patient_until = time.monotonic() + PATIENCE
+            if self.current == "review_correct" and (self.state.main.get("review_correct") or {}).get("value") == "Yes" and not self.state.summary_heard:
+                self.state._flag("The applicant confirmed the summary before it had been read out to its end.")
             if self.state.unknown:  # a medicine on no list: Gemini is asked, before the caller is
                 await self.look_up_all()
                 self.state.after_lookup(self.current, problems)
@@ -368,7 +389,7 @@ class FlowBrain(Brain):
         asked = self.state.question(self.current)[0]
         if not answers or not asked:
             return head, ""
-        new, why, told = prism.weigh(head, self.current, asked["type"] == "yes_no", answers)
+        new, why, told = prism.weigh(head, self.current, "answer" in answers, answers)
         if not why:
             return head, ""
         if told and self.took_back.setdefault(self.current, n) != n:  # an answer is taken back once a question: after that the model's reading stands, for a person to look at

@@ -85,6 +85,7 @@ DOING = {"type": "choice", "instructions": "What is the applicant doing in this 
     "answer": "They answer the question, fully or in part, even with other talk around it.",
     "repeat": "They ask to hear the question again, or say they did not hear or did not understand it.",
     "asks": "They only ask the examiner something or complain, and give no answer to the question.",
+    "wait": "They ask for a moment to think, to recall or to look something up, and give no answer yet.",
     "refuse": "They do not want to answer this one question, or say they have answered it already. They do not ask for the call to end.",
     "stop": "They want the whole call to end or stop now, or say they will not go on with the call.",
     "person": "They ask to talk to a human being instead of this automated call.",
@@ -138,6 +139,8 @@ def weigh(head: dict, current: str, yes_no: bool, answers: dict, sure: float = S
         return {**{k: v for k, v in head.items() if k not in ("answers", "new", "more")}, "act": "stop" if doing == "stop" else "human"}, f"they want to {doing}: {p:.2f}", ""
     if act != "answer" or current not in mine:
         return head, "", ""
+    if doing == "wait" and p >= sure:  # "let me recall" is not "I don't know"
+        return {**{k: v for k, v in head.items() if k not in ("new", "more")}, "answers": without(), "act": "wait"}, f"asked for a moment: {p:.2f}", ""
     if doing == "other" and p >= sure:
         return {**{k: v for k, v in head.items() if k not in ("answers", "new", "more")}, "act": "unclear"}, f"not about the question: {p:.2f}", ""
     if doing == "repeat" and p >= sure:
