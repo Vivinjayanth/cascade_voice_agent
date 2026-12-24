@@ -132,6 +132,9 @@ class Brain:
         self.current = asks
         self.state.asked(asks)
 
+    def heard_whole(self) -> None:
+        """What was just spoken was played to its end, with nobody talking over it."""
+
     def spoken_over(self) -> None:
         self.state.not_heard(self.current)
         if self.history and self.history[-1][0] == "Agent":

@@ -885,6 +885,100 @@ def test_the_replay_stops_at_its_limit_and_never_asks_twice():
     assert prism_replay.HARD_LIMIT == 20
 
 
+# -- what the call of 24 Dec got wrong ---------------------------------------------------------------
+def test_not_knowing_one_part_does_not_close_the_whole_answer():
+    assert flow.only_unknown("I don't know") and flow.only_unknown("don't know name") and flow.only_unknown("No, I don't remember the exact date")
+    assert not flow.only_unknown("Metformin 20 mg, Udapa 26 mg, Telmisartan dosage don't know") and not flow.only_unknown("don't know the date, but I was 22") and not flow.only_unknown("2019")
+    s = flow.State()
+    walk(s, {"Q1": BP, "C1.on_medication": "Yes"}, upto="C1.medicines")
+    said = "The Amlodipine is maybe five mg and Telma is forty mg and the Losar I don't know the dosage of that."
+    say(s, {"answers": {"C1.medicines": "Amlodipine 5 mg, Telma 40 mg, Losar dosage don't know"}, "more": {"C1.medicines": "frequency"}}, said=said)
+    a = s.conditions["C1"]["answers"]["medicines"]
+    assert a["status"] == "partial" and a["more"] == "frequency" and s.next_id(s.now) == "C1.medicines"  # an answer, with something still to ask: not "does not know"
+    say(s, {"answers": {"C1.medicines": "all once daily"}}, said="All of them once a day.")
+    say(s, {}, said="Yes.")  # read back, and right
+    assert s.conditions["C1"]["answers"]["medicines"]["status"] == "answered" and {"Amlodipine", "Telma", "Losar"} <= set(s.told_before()[0])  # and "Earlier you mentioned ..." names them
+    s = flow.State()
+    walk(s, {"Q6": {"answers": {"Q6": "Yes"}, "new": [{"condition": "cancer", "name": "cancer"}]}, "C1.treatments": ["Surgery"]}, upto="C1.surgery_details")
+    say(s, {"answers": {"C1.surgery_details": "don't know name"}, "more": {"C1.surgery_details": "date and hospital stay"}}, said="I don't know the name of the surgery.")
+    assert s.next_id(s.now) == "C1.surgery_details"  # the date and the stay are still asked for, once
+    say(s, {"answers": {"C1.surgery_details": "don't know"}, "more": {"C1.surgery_details": "date and hospital stay"}}, said="I don't know any of it.")
+    assert s.next_id(s.now) != "C1.surgery_details" and s.report()["conditions"][0]["answers"][3]["status"] == "done"
+
+
+def test_a_moment_to_think_is_not_an_i_do_not_know():
+    s = flow.State()
+    walk(s, {"Q1": BP}, upto="C1.last_consultation")
+    cur, problems = say(s, {"answers": {"C1.last_consultation": "don't know"}}, said="uh, just a second. Let me uh remember that.")
+    assert "last_consultation" not in s.conditions["C1"]["answers"] and "take their time" in problems[0] and "nothing else" in problems[0]
+    assert s.next_id(s.now) == cur and s.waited == len(s.transcript) and s.free[cur] == 1 and s.transcript[-1]["act"] == "wait"
+    for _ in range(4):  # however long they think: it is never left unanswered because of that
+        say(s, {}, said="Just a minute, I am still recalling.", act="repeat")
+    assert s.next_id(s.now) == cur
+    say(s, {"answers": {cur: "one week ago"}}, said="Just a second... yes, it was one week ago.")  # the answer came with it: taken
+    assert s.conditions["C1"]["answers"]["last_consultation"]["value"] == "one week ago"
+    s = flow.State()
+    walk(s, upto="Q5")
+    _, problems = say(s, {}, said="Sorry, just a minute. What was the previous question?", act="repeat")
+    assert not problems and s.transcript[-1]["act"] == "repeat"  # they ask something: that is answered, not waited out
+    _, problems = say(s, {"answers": {"Q5": "No"}}, said="No. Give me one second, someone is at the door.")
+    assert s.main["Q5"]["value"] == "No" and not problems  # an answer, and then a word about waiting: the answer stands
+
+    async def go():
+        m = Mind(['{"act":"answer","answers":{"C1.last_consultation":"don\'t know"},"next":"C1.controlled"}\nTake your time. Is it well controlled?', "Please take your time. I will wait."])
+        walk(m.state, {"Q1": BP}, upto="C1.last_consultation")
+        m.current = "C1.last_consultation"; m.heard_out("C1.last_consultation")
+        before = flow_brain.time.monotonic()
+        assert await heard(m, "Just a second, let me recall.") == ("C1.last_consultation", "Please take your time. I will wait.")
+        assert m.patient_until >= before + flow_brain.PATIENCE - 1  # and nobody asks "are you still there?" for a while
+    asyncio.run(go())
+
+
+def test_the_same_illness_is_on_the_form_once():
+    covid = [{"condition": "fever_covid_dengue_typhoid", "name": "COVID"}]
+    s = flow.State()
+    asked = walk(s, {"Q3": {"answers": {"Q3": "No"}, "new": covid}, "Q19": {"answers": {"Q19": "Yes"}, "new": [{**covid[0], "name": "COVID-19", "another": True}]}})
+    assert len(s.conditions) == 1 and sum(a.endswith(".diagnosis_and_date") for a in asked) == 1 and s.main["Q19"]["value"] == "Yes"
+    s = flow.State()  # two illnesses of a kind with names of their own are two
+    walk(s, {"Q10": {"answers": {"Q10": "Yes"}, "new": [{"condition": "fracture_accident", "name": "leg fracture"}, {"condition": "fracture_accident", "name": "arm fracture", "another": True}]}}, upto="Q11")
+    assert len(s.conditions) == 2
+
+
+def test_the_summary_is_not_worded_again_and_a_yes_before_its_end_is_flagged():
+    async def go():
+        from unittest import mock
+        m = Mind([])
+        walk(m.state, upto="review_correct")
+        m.current = "review_correct"
+        nxt, stream = await m.plan("", {"turn": 99}, silent=True)
+        words = "".join([x async for x in stream])
+        assert nxt == "review_correct" and words == "Are you still there? " + m.state.text("review_correct") and not m.asked_for  # fixed words: the model is not asked
+        m.current = "declaration"
+        nxt, stream = await m.plan("", {"turn": 99}, silent=True)
+        assert "".join([x async for x in stream]) == "Are you still there? " + flow.MAIN_BY["declaration"]["question"]
+        for whole in (False, True):
+            m = Mind(['{"act":"answer","answers":{"other_information":"No"},"next":"review_correct"}\nAll correct?', "Thank you. Nothing was told. Is that correct?",
+                      '{"act":"answer","answers":{"review_correct":"Yes"},"next":"declaration"}\nDo you agree?'])
+            walk(m.state, upto="other_information")
+            m.current = "other_information"; m.heard_out("other_information")
+            assert (await heard(m, "No"))[0] == "review_correct" and m.is_summary
+            if whole:
+                m.heard_whole()
+            assert (await heard(m, "Yes, all correct"))[0] == "declaration"
+            assert any("before it had been read out to its end" in f for f in m.state.flags) is not whole
+        with mock.patch.dict(os.environ, {"TELEMER_PRISM": "on"}):  # "anything else?" has no second reading of its yes or no
+            m = Second(['{"act":"answer","answers":{"Q11":"Yes"},"next":"Q12"}\nAny blood disorders?'], {"doing": choice("answer"), "answer": choice("no")})
+            walk(m.state, {"Q10": {"answers": {"Q10": "No"}, "new": [{"condition": "kidney_prostate_uti", "name": "left kidney not working"}]}}, upto="Q11")
+            m.current = "Q11"; m.heard_out("Q11")
+            assert (await heard(m, "No."))[0] == "Q12" and m.state.main["Q11"]["value"] == "Yes" and set(m.decided[0][1]) == {"doing"}
+            m = Second(['{"act":"answer","answers":{"C1.last_consultation":"don\'t know"},"next":"C1.controlled"}\nIs it well controlled?', "Please take your time."],
+                       {"doing": choice("wait")})
+            walk(m.state, {"Q1": BP}, upto="C1.last_consultation")
+            m.current = "C1.last_consultation"; m.heard_out("C1.last_consultation")
+            assert await heard(m, "Mmm, that I will have to think about for a bit.") == ("C1.last_consultation", "Please take your time.")  # no word of ours for it: Prism heard it
+    asyncio.run(go())
+
+
 # -- whole calls ------------------------------------------------------------------------------
 def test_the_model_can_be_gemini():
     import os
@@ -1041,10 +1135,31 @@ async def gemini(fake, request):
     return web.json_response({"status": "completed", "steps": [{"type": "model_output", "content": [{"type": "text", "text": "```json\n" + json.dumps(answer) + "\n```"}]}]})
 
 
+async def call_with_a_sound_that_holds_no_words(fake):
+    fake.brain = reader({**WHO, "review_correct": "Yes", "declaration": "Yes"})
+
+    async def talk(ws, seen):
+        await t.until(lambda: t.count(seen, "status", status="listening") and fake.stt)
+        fake.hold = True  # what she says next is still being played
+        await t.hear(fake, "yes I agree")
+        await t.until(lambda: t.count(seen, "audio_end", turn=2))
+        await t.hear(fake, "some noise", partial=True)  # speech to text thinks somebody speaks
+        await t.until(lambda: t.count(seen, "flush"))
+        fake.hold = False
+        await t.hear(fake, "")  # and then finds no words in it
+        await t.until(lambda: t.count(seen, "audio_end", turn=2) == 2)
+        await t.answer_all(ws, seen)
+    seen = await t.ring(fake, talk)
+    name = [x for x in fake.spoken if "full name" in x.lower() or "full_name" in x]
+    assert len(name) == 2 and name[0] == name[1], fake.spoken[:4]  # said once more, word for word
+    log = (Path(seen[-1]["folder"]) / "log.jsonl").read_text(encoding="utf-8")
+    assert log.count('"event": "resumed"') == 1 and seen[-1]["report"]["complete"] and not seen[-1]["report"]["needs_review"], (log.count('"event": "resumed"'), seen[-1]["report"]["complete"], seen[-1]["report"]["needs_review"])
+
+
 async def calls():
     os.environ["TELEMER_FLOW"], os.environ["TELEMER_RECORDER"] = "json", "on"
     flow_brain.checks.GEMINI_URL, server.gemini_key, flow_brain.checks.LOOKUP_SECS = f"http://127.0.0.1:{t.PAGE + 1}/gemini", lambda: "gemini-test", 6
-    for test in (call_on_the_json_script, call_with_a_reply_nobody_can_make_out, call_with_a_medicine_on_no_list_and_a_wish_for_a_person):
+    for test in (call_on_the_json_script, call_with_a_reply_nobody_can_make_out, call_with_a_medicine_on_no_list_and_a_wish_for_a_person, call_with_a_sound_that_holds_no_words):
         fake = t.Fake()
         fake.gemini = []
         a = web.Application()

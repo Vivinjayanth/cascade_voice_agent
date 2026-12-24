@@ -38,7 +38,7 @@ STOP_WORDS = MAIN_BY["consent"]["on_answer"]["No"]["say"]
 #: A question is asked this often before it is left for a person; and heard this often at most, whatever they say.
 MAX_ASKS, MAX_HEARD = 3, 6
 #: Replies that are no answer and no failed try: they asked something back.
-FREE = ("repeat", "question", "complaint", "human", "stop")
+FREE = ("repeat", "question", "complaint", "human", "stop", "wait")
 NO_ANSWER = FREE + ("unclear", "impossible")
 #: They ask to hear it again: never a yes or a no, whatever was read into it.
 ASKS_BACK = re.compile(r"\b(?:tell me|say (?:it|that) again|come again|repeat|pardon|what (?:did you|was (?:that|the question))|didn'?t (?:get|hear|understand|catch))\b|^\W*(?:(?:ah+|oh+|uh+|hm+)\W+)?sorry\b", re.I)
@@ -57,6 +57,12 @@ ENDS_CALL = re.compile(r"\b(?:end|cut|stop|disconnect|finish|close)\s+(?:(?:the|
 _NOT_THAT = re.compile(r"\b(?:don'?t|do not|not|never)\W+(?:\w+\W+)?(?:end|cut|stop|disconnect|finish|close|hang)\b", re.I)
 #: A note that only says which medicines they take.
 _TAKES = re.compile(r"^\W*(?:(?:he|she|they|applicant)\W+)?(?:takes?|taking|is on|on|uses?|using)\b", re.I)
+#: They ask for a moment to think: "just a second, let me recall". No answer, no failed try, and nobody is to hurry them.
+WAITS = re.compile(r"\blet me (?:just )?(?:recall|remember|recollect|think|check|see|look)\b|\b(?:just|give me|wait|one|a|1) (?:a |one |1 )?(?:second|sec|minute|min|moment)s?\b"
+                   r"|\bhold on\b|\b(?:trying|try) to (?:recall|remember|recollect)\b|\bstill (?:recalling|remembering|thinking)\b|\b(?:ek|ondu|oka|oru) (?:minute|nimisha|nimisham|nimidam)\b", re.I)
+#: Words that say nothing by themselves around "I don't know" ("I don't know the exact name").
+_FILL = frozenset("i the a an exact exactly name names date dates dose doses dosage value values number numbers that it this those them really quite sorry uh um of about at all any what when how "
+                  "much many was is were are just no yes right now sure actually honestly its it's for my".split())
 DONT_KNOW = re.compile(r"\b(?:don'?t|do not|does not|doesn'?t|not|can'?t|cannot) (?:know|remember|recall|sure)\b|\bno idea\b|\bforgot\b", re.I)
 SHOWN = {"answered": "done", "does_not_know": "done", "partial": "open", "refused": "refused", "unclear": "unanswered"}
 LABEL = {"consent": "Consent to proceed", "declaration": "Final declaration", "review_correct": "Applicant confirmed the summary"}
@@ -68,6 +74,15 @@ def _norm(text) -> str:
 
 def _words(text) -> set[str]:
     return {w for w in _norm(text).split() if len(w) > 3 and w not in ("pain", "problem", "problems", "issue", "issues", "disease", "condition")}
+
+
+def only_unknown(text) -> bool:
+    """They said they do not know, and nothing else of substance: "I don't know the name" - but not "Metformin 20 mg, and the dose of the other I don't know"."""
+    text = ", ".join(map(str, text)) if isinstance(text, (list, tuple)) else str(text if text is not None else "")
+    if not DONT_KNOW.search(text):
+        return False
+    rest = DONT_KNOW.sub(" ", text)
+    return not re.search(r"\d", rest) and len([w for w in re.findall(r"[a-z']+", rest.lower()) if w not in _FILL]) <= 2
 
 
 def _list(x) -> list:
@@ -94,6 +109,8 @@ class State:
         self.checked: set[str] = set()  # a "no" against what they told, asked about once
         self.notes: list[str] = []
         self.note_at: dict[str, str] = {}  # the question on the table when each note was taken
+        self.waited = 0  # the reply in which they last asked for a moment to think
+        self.summary_heard = False  # the summary at the end was read out to its last word
         self.ahead: list[tuple[int, str]] = []  # (reply, line): answers read for questions not asked yet, and not kept
         self.flags: list[str] = []
         self.ended = ""  # why the call stops early
@@ -259,7 +276,7 @@ class State:
             text = re.sub(r"(?:\W+(?:and|or|but|so))+\W*$", "", text)  # "My name is Asha and": the sentence went on
         if not text:
             return None, None, "no answer was given"
-        unknown = bool(DONT_KNOW.search(text)) and len(text) < 60
+        unknown = only_unknown(text)
         if q["type"] == "yes_no":
             m = re.match(r"\W*(yes|no)\b[\s,.:;-]*(.*)", text, re.I | re.S)
             if m:
@@ -355,7 +372,9 @@ class State:
             return "", False
         for cid, c in self.live():
             same_kind = c["condition"] == cond and (not new.get("another") if cond != UNIVERSAL else bool(_words(name) & _words(c["name"])))
-            if _norm(c["name"]) == _norm(name) or same_kind:
+            plain = lambda x: {w for w in _norm(x).split() if not w.isdigit()}  # noqa: E731
+            same_name = c["condition"] == cond and bool(plain(name)) and plain(name) == plain(c["name"])  # "COVID" and "COVID-19", whatever the model says of "another"
+            if _norm(c["name"]) == _norm(name) or same_kind or same_name:
                 return cid, False
         cid = f"C{len(self.conditions) + 1}"
         # Told while another kind of question was on the table ("any glandular disorders?" - "I have hypertension"): it does not answer that question.
@@ -404,6 +423,13 @@ class State:
         answers = dict(reading["answers"]) if isinstance(reading.get("answers"), dict) and act not in NO_ANSWER else {}
         q, found, _ = self.question(current)
         was = found.get(q["id"]) if q else None
+        asks_time = bool(WAITS.search(said)) and "?" not in said and not ASKS_BACK.search(re.sub(r"\b(?:don'?t|do not|no need to)\W+(?:\w+\W+)?repeat\b", " ", said, flags=re.I))
+        if act == "wait" or (asks_time and act not in ("stop", "human", "complaint") and (current not in answers or only_unknown(answers[current]))):
+            # "Just a second, let me remember that": not "I don't know". Nothing is noted, and they are given the time.
+            answers.pop(current, None)
+            act, self.waited = "wait", n
+            problems.append(f"{current}: they asked for a moment to think or to recall. Nothing is noted for it. "
+                            "Say this and nothing else: that they may take their time, and that you will wait. Do not ask the question again now.")
         if q and q["type"] == "yes_no" and current in answers and ASKS_BACK.search(said) and not SAYS_YES_OR_NO.search(said) and len(said.split()) <= 8:
             answers.pop(current)  # "Sorry, tell me": they asked to hear it again
             act = "repeat" if not answers else act
@@ -458,9 +484,9 @@ class State:
         for iid, missing in (reading.get("more") if isinstance(reading.get("more"), dict) else {}).items():
             q, found, _ = self.question(str(iid))
             a = found.get(q["id"]) if q else None
-            if a and str(iid) in wrote and a["status"] == "answered":
+            if a and str(iid) in wrote and a["status"] in ("answered", "does_not_know"):
                 a["more"] = str(missing)[:200]
-                if self.asks.get(str(iid), 0) < 2:
+                if self.first(f"more:{iid}"):
                     a["status"], a["part"] = "partial", True  # asked for once more, then left with a flag
         self._numbers(wrote)
         self._settle(wrote, opened, problems)
@@ -509,8 +535,13 @@ class State:
                 continue
             if not any(40 <= int(x) <= 300 for x in re.findall(r"\d+", speech.digits(self.shown(a)))):
                 a["more"] = "the two numbers of the reading"
-                if self.asks.get(iid, 0) < 2:
+                if self.first(f"more:{iid}"):
                     a["status"], a["part"] = "partial", True
+
+    def has_under(self, iid: str) -> bool:
+        """A condition they told of belongs under this question of the list: its "no" then means "nothing else"."""
+        kinds = MAIN_BY.get(iid, {}).get("leads_to", [])
+        return iid in NAMES and any(c["told_at"] == iid or c["condition"] in kinds for _, c in self.live())
 
     def _leaving(self, act: str, current: str, said: str, problems: list[str]) -> bool:
         """They ask for a person, or do not want to go on: asked once whether to stop, and then the call ends. True when the reply is about that only."""
@@ -592,7 +623,7 @@ class State:
                 if a["status"] in ("answered", "partial") and a.get("value") and CARD[c["condition"]][s]["type"] == "text" and checks.MED_LINE.search(self.text(f"{cid}.{s}")):
                     text = self.shown(a)
                     found = [m.title() for m in medicines.named(text)] + [f.get("name") or h.title() for h, f in self.looked_up.items() if f.get("known") and h in speech.roman(text).lower()]
-                    if not DONT_KNOW.search(text) and not re.match(r"\W*(?:no|none|nothing)\b", text, re.I):
+                    if not only_unknown(text) and not re.match(r"\W*(?:no|none|nothing)\b", text, re.I):
                         names += found or [text]
                         where += [c["name"]]
         return list(dict.fromkeys(names)), list(dict.fromkeys(where))

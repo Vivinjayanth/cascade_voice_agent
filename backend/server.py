@@ -65,6 +65,9 @@ class Call(Brain):
         self.speech_end = self.quiet_since = self.spoke_at = time.monotonic()
         self.silences = self.turn_no = self.holds = 0
         self.played, self.over = asyncio.Event(), asyncio.Event()
+        self.uttered: tuple[str, str, bool] | None = None  # what was last spoken: (its words, the question it asks, whether all of them had come)
+        self.cut: tuple[str, str, bool] | None = None  # the same, for words that were stopped because somebody seemed to speak
+        self.resumes = 0
         self.reason = "The call was closed."
 
     # -- to the browser ---------------------------------------------------------------------
@@ -160,15 +163,26 @@ class Call(Brain):
             await self.tell("partial", text="")
             if text:
                 await self.finished_saying(text, e.get("language"))
+            elif self.cut and self.cut[2] and not self.speaking and not self.said and not (self.task and not self.task.done()) and self.resumes < 2:
+                await self.resume()  # a sound stopped her, and it held no words: she says it again
             else:
                 await self.tell("status", status="listening")
         elif kind == "session.end" and e.get("audio_duration_s"):
             self.log.add("stt.billed", seconds=e["audio_duration_s"])
 
+    async def resume(self) -> None:
+        """Says once more what was cut off by a sound without words. Twice at most for one reply: a noisy room must not keep her repeating herself."""
+        (text, asks, _), self.cut = self.cut, None
+        self.resumes += 1
+        self.log.add("resumed", asks=asks, chars=len(text))
+        self.task = asyncio.create_task(self.guarded(self.speak(_once(text), {}, asks, record=False)))
+
     async def finished_saying(self, text: str, lang=None, typed: bool = False) -> None:
         if self.opening or self.closing:
             self.log.add("said_over_fixed_words", text=text)
             return
+        if not (self.speaking and (FILLER.match(text) or (len(text.split()) == 1 and time.monotonic() - self.spoke_at < 2))):
+            self.cut, self.resumes = None, 0  # they said something: nothing is said again
         if self.speaking:
             # One word just after she began is not the answer to a question she has yet to ask.
             if FILLER.match(text) or (len(text.split()) == 1 and time.monotonic() - self.spoke_at < 2):
@@ -215,6 +229,7 @@ class Call(Brain):
         await self.stop_reply()
         self.speaking = False
         self.said = ""
+        self.cut = self.uttered
         self.spoken_over()
         await self.tell("flush")
 
@@ -311,12 +326,13 @@ class Call(Brain):
 
     async def speak(self, stream, turn: dict, asks: str, record: bool = True) -> None:
         self.played.clear()
-        pieces, voice, reader, spoken = phrases(stream), None, None, ""
+        pieces, voice, reader, spoken, whole = phrases(stream), None, None, "", False
         try:
             async for piece in pieces:
                 voice, reader = await self.say(piece, voice, reader, turn, asks)
                 spoken += piece + " "
                 await self.tell("agent", text=spoken.strip(), turn=self.turn_no)
+            whole = True
             if voice is None:
                 raise RuntimeError("The model gave no words to say")
             await self.tell("agent", text=spoken.strip(), turn=self.turn_no, done=True)
@@ -331,6 +347,7 @@ class Call(Brain):
             if voice is not None and not voice.closed:
                 await voice.close()
             if spoken and self.audio_started:
+                self.uttered = (spoken.strip(), asks, whole)
                 self.history.append(("Agent", spoken.strip()))
                 self.finish_turn(turn, spoken.strip(), asks, record)
 
@@ -413,6 +430,8 @@ class Call(Brain):
                     self.reason = "Ended with the End call button."
                     break
                 if e.get("t") == "played" and e.get("turn") == self.turn_no:
+                    if self.speaking:
+                        self.heard_whole()  # nobody spoke over it
                     self.speaking, self.quiet_since = False, time.monotonic()
                     self.opening = False
                     self.played.set()
@@ -435,6 +454,8 @@ class Call(Brain):
                 await self.keep_spare(model)
             if self.speaking or (self.task and not self.task.done()) or time.monotonic() - self.quiet_since < (3 if self.said else SILENT_SECS):
                 continue
+            if not self.said and time.monotonic() < getattr(self, "patient_until", 0):
+                continue  # "let me recall": they are given the time they asked for
             self.quiet_since = time.monotonic()
             if self.said:  # taken back, and nothing more came
                 self.task = asyncio.create_task(self.guarded(self.reply(self.said)))
