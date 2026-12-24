@@ -4,6 +4,7 @@ and one look-up at Gemini for a name that is on no list.
 Only the name of the medicine goes to Gemini: no name of a person, no answer, nothing else of the call.
 """
 import calendar
+import difflib
 import json
 import os
 import re
@@ -52,8 +53,15 @@ def odd_time(question: str, kind: str, value: str, born: date | None, today: dat
     for y, m, d in re.findall(r"\b(\d{4})-(\d\d?)-(\d\d?)\b", value):
         if not _day(int(y), int(m), int(d)):
             return f"{y}-{m}-{d} is not a day in the calendar"
+    for m in re.finditer(rf"\b(?:{_MONTH})\W+'?(\d\d)\b(?!\W*(?:\d|st\b|nd\b|rd\b|th\b))", value, re.I):
+        if int(m[1]) > 31:  # "Jan 97": no day has that number, it is the year
+            y = 2000 + int(m[1]) if 2000 + int(m[1]) <= today.year else 1900 + int(m[1])
+            if y < first:
+                return f"{y} cannot be the year, they were not born yet"
     for m in re.finditer(rf"\b(\d\d?)(?:st|nd|rd|th)?\s+(?:of\s+)?({_MONTH})\b(?:\W+(\d{{4}})\b)?|\b({_MONTH})\s+(\d\d?)(?:st|nd|rd|th)?\b(?:\W+(\d{{4}})\b)?", value, re.I):
         d, name, y = (m[1], m[2], m[3]) if m[1] else (m[5], m[4], m[6])
+        if not m[1] and not y and int(d) > 31 and not re.search(r"\d(?:st|nd|rd|th)\b", m[0], re.I):
+            continue  # a year in two figures, looked at above
         if not _day(int(y) if y else 2000, [n[:3] for n in _NAMES].index(name[:3].lower()) + 1, int(d)):
             return f"{m[0]} is not a day in the calendar"
     for y in re.findall((r"\b\d{4,}\b" if dated else r"\b(?:19|20)\d\d\b") + _NOT_A_YEAR, value, re.I):
@@ -162,14 +170,27 @@ def gemini_speaks_for(found: dict) -> set[str]:
     return kinds if kinds and kinds <= _TELLING and len(kinds) <= 2 else set()
 
 
+#: Ordinary words that stand where a name could ("the same as the earlier ones", "I also take"): never the name of a medicine.
+ORDINARY = frozenset(
+    "also earlier later same ones besides along together both each every those them they then than have takes used into over under again already even less most "
+    "everything because until while whose been being were will would shall should might must done doing give getting known thought said says saying mean means meant "
+    "right wrong correct fine good well really first second third time times thrice yearly noon today tomorrow yesterday number numbers frequency strength "
+    "mentioned noted listed above below previous previously apart except including plus dont know sure asked answer question".split())
+
+
+def near(word: str, said: set[str]) -> bool:
+    """The word is among those they said, or sounds like one of them ("Zorvanix", written down for "Zorvanex")."""
+    return word in said or any(medicines.sound(word) == medicines.sound(w) for w in said if w[:1] == word[:1]) or bool(difflib.get_close_matches(word, said, 1, 0.8))
+
+
 def doubts(text: str) -> list[tuple[str, str]]:
     """What was heard as the name of a medicine and is on no list, with the one it sounds like, or "": ("amlo difeen", "amlodipine"), ("zorvanex", "").
     medicines.py leaves a name it does not know alone where there is no list of brands; here Gemini can still be asked."""
-    out = medicines.doubts(text, form.KNOWN_WORDS)
+    out = medicines.doubts(text, form.KNOWN_WORDS | ORDINARY)
     if medicines._local:
         return out
     for part in re.split(r"[,;.&+/]| and | plus | also ", speech.roman(text).lower()):
-        new = [w for w in re.findall(r"[a-z]+", part) if len(w) > 3 and w not in medicines.PLAIN and w not in form.KNOWN_WORDS and not re.search(r"(?:ly|ing|ed)$", w)]
+        new = [w for w in re.findall(r"[a-z]+", part) if len(w) > 3 and w not in medicines.PLAIN and w not in form.KNOWN_WORDS and w not in ORDINARY and not re.search(r"(?:ly|ing|ed)$", w)]
         if new and not medicines.named(part) and all(new[0] != heard for heard, _ in out):
             out.append((new[0], medicines.like(new[0])))
     return out

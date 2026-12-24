@@ -7,19 +7,24 @@ One request to the model reads the reply and words the next question. flow.py th
 So the model chooses the words, never the question, and a reply costs three requests at the very most.
 """
 import asyncio
+import json
 import os
 import re
+import time
 
 import flow
 import flow_checks as checks
 import form
 import medicines
+import prism
 from brain import ABOUT, ANY_LANGUAGE, LANGS, LONG_ANSWER, LONG_WAIT, MORE_SECS, TRANSLATED, WAIT, Brain, _chain, _once, _split
 from prompts import SPEAK, WORDS
 
 #: How long the second request may take to begin, before the script's own sentence is spoken instead.
 SECOND_SECS = 8
 SORRY = "Sorry, could you please say that again?"
+#: "Englishalli kelu", "English mein bolo": English asked for, in another language written in English letters.
+IN_ENGLISH = re.compile(r"\b(?:english|inglish)(?:alli|nalli|alle|lo|lona|la|le|il|mein|me|madhe|maa?|te)\b", re.I)
 
 SYSTEM = f"""You are a warm, calm medical examiner, a woman, on a voice call, doing a Tele-Medical Examination for a health insurance application. You only record what the applicant says: never diagnose, advise, or judge.
 
@@ -140,6 +145,9 @@ class FlowBrain(Brain):
         self.recorder = flow.Recorder(self.record, log.add) if os.getenv("TELEMER_RECORDER", "on") != "off" else None
         self.replies = 0
         self.looked: set[str] = set()  # names Gemini was asked about in this call
+        self.budget = prism.Budget()  # what the decision model may still cost in this call
+        self.took_back: dict[str, int] = {}  # question -> the reply in which a second reading took its answer back: once a question
+        self.opinions: dict = {}  # second opinions asked for in this reply, so that a reply read twice asks once
         self.asking: dict[str, asyncio.Task] = {}  # and the asking itself, one for each
 
     # -- what differs from brain.py only because the lines have other names -------------------
@@ -149,7 +157,9 @@ class FlowBrain(Brain):
         if len(words) < (3 if self.current == "full_name" or (item and form.MEDICINE_NAME.search(item.text)) else 2):
             return False
         if lang != "en-IN":
-            return True
+            # One word of another language in an English sentence ("ಒಂದು date of birth ...") is not a change of language.
+            other, plain = [w for w in words if re.search(r"[^\x00-\x7f]", w)], re.findall(r"[a-z']+", text.lower())
+            return len(other) >= 2 or (not other and sum(w in form.ENGLISH for w in plain) < len(plain) / 2) or (len(other) == 1 and len(plain) <= 1)
         words = re.findall(r"[a-z']+", text.lower())
         return sum(w not in ANY_LANGUAGE for w in words) >= 2 and sum(w in form.ENGLISH for w in words) >= len(words) / 2
 
@@ -260,6 +270,9 @@ class FlowBrain(Brain):
         notes: list[str] = []
         problems: list[str] = []
         n = turn.get("turn") or self.replies
+        self.opinions = {}
+        asked, line = self.state.question(self.current)[0], self.state.item(self.current)
+        second = asyncio.create_task(self.second("reply", *prism.about_reply(line.text, said, asked["type"] == "yes_no"))) if prism.mode() and said and line else None
         for attempt in range(2):  # the reply is read twice at most
             stream = self.model(said, notes, "", turn)
             head, rest = await _split(stream)
@@ -268,9 +281,12 @@ class FlowBrain(Brain):
                 await stream.aclose()
                 self.log.n["llm_repeats"] += 1
                 continue
+            head, told = await self.weighed(head, said, second, n, wait=attempt == 0)
+            head = await self.told_of(head, said)
             switched = self.language(head, said)
             turn["act"] = head.get("act")
             problems, opened = self.state.apply(head, self.current, said, n)
+            problems += [told] if told else []
             if self.state.unknown:  # a medicine on no list: Gemini is asked, before the caller is
                 await self.look_up_all()
                 self.state.after_lookup(self.current, problems)
@@ -278,8 +294,16 @@ class FlowBrain(Brain):
             self.log.add("reading", attempt=attempt, reading=head, code_next=nxt, problems=problems, opened=opened)
             fixed = self.special(nxt, said, turn, problems)
             agrees = str(head.get("next") or "") == nxt and not problems and not switched
-            if agrees and fixed is None:
+            if agrees and fixed is None and (prism.mode() != "all" or not self.state.item(nxt)):
                 return nxt, _chain(rest, stream)  # 1. the model's own words
+            if agrees and fixed is None:  # held back until they are known to ask the question that is due
+                words = rest + "".join([x async for x in stream])
+                await stream.aclose()
+                if await self.asks_it(nxt, words) is not False:
+                    return nxt, _once(words)
+                self.log.n["llm_repeats"] += 1
+                turn["repeated"] = f"the words did not ask {nxt}"
+                return nxt, self.checked(nxt, self.worded(said, nxt, [], turn))
             await stream.aclose()
             if fixed is not None:
                 return nxt, fixed
@@ -297,13 +321,116 @@ class FlowBrain(Brain):
             fixed = self.special(nxt, said, turn, problems)
             if fixed is not None:
                 return nxt, fixed
-        return nxt, self.worded(said, nxt, problems, turn)  # 2. one request for the right question; 3. the script's sentence
+        words = self.worded(said, nxt, problems, turn)  # 2. one request for the right question; 3. the script's sentence
+        return nxt, self.checked(nxt, words) if prism.mode() == "all" and not problems and self.state.item(nxt) else words
+
+    # -- the decision model: a second opinion ---------------------------------------------------------
+    async def decision(self, state, questions: dict, secs: float) -> tuple[dict, int]:
+        """One request to the decision model: (its answers, the tokens billed). Whoever runs the call gives it (server.py asks Sarvam)."""
+        raise NotImplementedError("no decision model")
+
+    async def second(self, what: str, state, questions: dict) -> dict | None:
+        """A second opinion. None when it is off, used up, or brought no answer: the call goes on without it, and it never raises."""
+        key = json.dumps([state, sorted(questions)], ensure_ascii=False, sort_keys=True)
+        if key in self.opinions:
+            return self.opinions[key]
+        if not prism.mode() or not self.budget.open(len(json.dumps([state, questions], ensure_ascii=False)) // 3):
+            if prism.mode() and self.budget.asked and not getattr(self, "_said_closed", False):
+                self._said_closed = True
+                self.log.add("prism.closed", requests=self.budget.asked, rupees=round(self.budget.spent(), 4), fails=self.budget.fails)
+            return None
+        self.budget.asked += 1
+        began = time.monotonic()
+        try:
+            answers, tokens = await self.decision(state, questions, prism.SECS)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the call goes on without it
+            self.budget.fails += 1
+            self.log.add("prism.failed", what=what, error=repr(exc)[:300])
+            return None
+        self.budget.fails = 0
+        self.budget.tokens += tokens
+        self.log.use["prism_tokens"] = self.log.use.get("prism_tokens", 0) + tokens
+        self.log.add("prism", what=what, ms=round((time.monotonic() - began) * 1000), tokens=tokens, state=state, answers=answers)
+        self.opinions[key] = answers
+        return answers
+
+    async def weighed(self, head: dict, said: str, second, n: int, wait: bool = True) -> tuple[dict, str]:
+        """The model's reading after the second one: (the reading to use, what the examiner is told to put right)."""
+        if second is None or (not wait and not second.done()):
+            return head, ""
+        try:
+            answers = await asyncio.wait_for(asyncio.shield(second), prism.WAIT)
+        except asyncio.TimeoutError:
+            self.log.add("prism.late", what="reply")
+            return head, ""
+        asked = self.state.question(self.current)[0]
+        if not answers or not asked:
+            return head, ""
+        new, why, told = prism.weigh(head, self.current, asked["type"] == "yes_no", answers)
+        if not why:
+            return head, ""
+        if told and self.took_back.setdefault(self.current, n) != n:  # an answer is taken back once a question: after that the model's reading stands, for a person to look at
+            self.state._flag(f"{self.state.text(self.current)[:60]}...: a second reading did not agree with the answer noted ({why}).")
+            return head, ""
+        if told and self.state.once(f"prism:{self.current}:{n}"):
+            self.state.free[self.current] = self.state.free.get(self.current, 0) + 1  # asked again because of us, not because they did not answer
+        self.log.add("prism.took_back", question=self.current, why=why, was=head, now=new)
+        return new, told
+
+    def said_with(self, name: str) -> str:
+        """Their reply that holds this word, the latest one; the reply being read when none does. A name is often looked at a reply or two after it was said."""
+        for text in [self.state.said, *(t["text"] for t in reversed(self.state.transcript))]:
+            own = set(re.findall(r"[a-z]+", flow.speech.roman(text).lower()))
+            if own and all(checks.near(w, own) for w in name.split()):
+                return text
+        return self.state.said
+
+    async def told_of(self, head: dict, said: str) -> dict:
+        """An illness the model wants on the form, and the reply does not tell of: it is left out."""
+        new = [x for x in flow._list(head.get("new")) if isinstance(x, dict)]
+        line = self.state.item(self.current)
+        if not prism.mode() or not new or not line or str(head.get("act") or "answer") != "answer":
+            return head
+        names = [str(x.get("name") or x.get("condition") or "")[:80] for x in new[:4]]
+        answers = await self.second("conditions", *prism.about_conditions(line.text, said, names)) or {}
+        gone = [names[i] for i in range(len(names)) if (prism.yes(answers.get(f"c{i}")) if prism.yes(answers.get(f"c{i}")) is not None else 1) <= 1 - prism.SURE]
+        if not gone:
+            return head
+        self.log.add("prism.took_back", question=self.current, why=f"not told of in the reply: {', '.join(gone)}")
+        return {**head, "new": [x for i, x in enumerate(new) if i >= len(names) or names[i] not in gone]}
+
+    async def asks_it(self, nxt: str, words: str) -> bool | None:
+        """Whether these words ask the question that is due. None when nobody could say."""
+        if not words.strip():
+            return None
+        answers = await self.second("words", *prism.about_words(self.state.text(nxt), words.strip()[:1500]))
+        choice, p = prism.top((answers or {}).get("asks"))
+        if not choice:
+            return None
+        # "Please take your time, I will wait": no question, and rightly so, while the same one stays on the table
+        bad = (choice == "other" or (choice == "none" and nxt != self.current)) and p >= prism.SURE
+        if bad:
+            self.log.add("prism.took_back", question=nxt, why=f"the words ask {choice}: {p:.2f}", words=words[:300])
+        return not bad
+
+    async def checked(self, nxt: str, stream):
+        """The words of the second request, held until they are known to ask ``nxt``; if they ask something else, the script's own sentence."""
+        try:
+            words = "".join([x async for x in stream])
+        finally:
+            await stream.aclose()
+        if await self.asks_it(nxt, words) is False:
+            self.log.add("words.plain", next=nxt, why="the second request did not ask it either")
+            words = self.plain(nxt)
+        yield words
 
     def language(self, head: dict, said: str) -> bool:
         """Follows the language of the reply, or the one they ask for. True when it changed."""
         lang = str(head.get("lang") or "")
-        speak = form.asked_language(said) or str(head.get("speak") or "")
-        if speak in LANGS and form.LANGUAGE.search(said) and not self.fixed:
+        speak = form.asked_language(said) or ("en-IN" if IN_ENGLISH.search(said) else "") or str(head.get("speak") or "")
+        if speak in LANGS and (form.LANGUAGE.search(said) or IN_ENGLISH.search(said)) and not self.fixed:
             self.pinned = True
             if speak != self.lang:
                 self.set_language(speak)
@@ -329,6 +456,13 @@ class FlowBrain(Brain):
         """Each name all at the same time, with a word to the caller first. A request that brings no answer is made once more; only so many names in one call."""
         names = list(dict.fromkeys(heard for _, heard in self.state.unknown))
         new = [n for n in names if n not in self.looked]
+        if prism.mode() and new:  # an ordinary word is not looked up, and nobody is asked to spell it
+            answers = await self.second("names", *prism.about_names(" / ".join(dict.fromkeys(self.said_with(n) for n in new)), new)) or {}
+            for i, name in enumerate(new):
+                if (prism.yes(answers.get(f"m{i}")) if prism.yes(answers.get(f"m{i}")) is not None else 1) <= 1 - prism.SURE:
+                    self.state.looked_up[name] = {"known": False, "not_a_name": True}
+            names = [n for n in names if not (self.state.looked_up.get(n) or {}).get("not_a_name")]
+            new = [n for n in new if n in names]
         ask = (names if self.can_look_up() else [])[:max(checks.MAX_LOOKUPS - len(self.looked) + len(names) - len(new), 0)]
         self.looked |= set(ask)
 

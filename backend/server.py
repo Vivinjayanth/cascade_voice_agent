@@ -17,6 +17,7 @@ from aiohttp import web
 import form
 from brain import API, FILLER, LANGS, LLM_MODEL, MAX_HOLDS, PAUSE_MS, SILENT_SECS, V4, VOICE_AT, Brain, _once, language_of, phrases
 from call_log import PRICE, ROOT, Log, api_key
+import prism
 from flow_brain import FlowBrain
 from flow_checks import gemini_key, gemini_medicine
 from reload import LIVE, STARTED, reload_when_changed
@@ -486,6 +487,10 @@ class FlowCall(Call, FlowBrain):
         """A medicine that is on no list: Gemini is asked. Only the name is sent."""
         return await gemini_medicine(self.http, gemini_key(), name)
 
+    async def decision(self, state, questions: dict, secs: float) -> tuple[dict, int]:
+        """A second opinion from Sarvam's decision model (prism.py). Only with TELEMER_PRISM set."""
+        return await prism.decide(self.http, self.key, state, questions, secs)
+
     async def say_now(self, text: str) -> None:
         """"Let me check this medicine.": spoken at once, while Gemini is asked. The question on the table stays the same, and is not counted as asked again."""
         asked, voice, reader = self.state.asks.get(self.current, 0), None, None
@@ -590,6 +595,9 @@ if __name__ == "__main__":
     print(f"Open http://localhost:{PORT} in Chrome or Edge.  Press Ctrl+C to stop.")
     print("Calls run on " + ("telemer_script.json (TELEMER_FLOW=json)." if call_kind() is FlowCall else "script.txt. For the JSON script, start with TELEMER_FLOW=json."))
     print(f"The model that reads the replies: {llm_name()}." + (" TELEMER_LLM=gemini is set, but GEMINI_API_KEY is missing: staying on Sarvam." if os.getenv("TELEMER_LLM", "").lower() == "gemini" and llm_name() == LLM_MODEL else ""))
+    print({"": "The decision model (Sarvam Prism) is off. TELEMER_PRISM=on reads each reply a second time; TELEMER_PRISM=all also checks the words before they are spoken.",
+           "on": f"The decision model (Sarvam Prism) reads each reply a second time. At most Rs {prism.CALL_RUPEES:g} and {prism.CALL_REQUESTS} requests a call.",
+           "all": f"The decision model (Sarvam Prism) reads each reply a second time and checks the words before they are spoken. At most Rs {prism.CALL_RUPEES:g} and {prism.CALL_REQUESTS} requests a call."}[prism.mode()])
     if not api_key():
         print(f"No key yet: add SARVAM_API_KEY to {ROOT / '.env'}")
     server = app()

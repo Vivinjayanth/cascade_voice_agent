@@ -18,8 +18,11 @@ import server
 WHO = {"consent": "Yes", "full_name": "Asha Rao", "date_of_birth": "1990-04-12", "gender": "Male", "height": "165 cm", "weight": "68"}
 
 
-def say(s, reading, said="words", act="answer"):
-    """The next question is heard, and this is how its reply was read. Returns (the question, what must be put right)."""
+def say(s, reading, said=None, act="answer"):
+    """The next question is heard, and this is how its reply was read. Returns (the question, what must be put right).
+    ``said``: their words; left out, they said just what was read, so that a medicine written down is one they named."""
+    if said is None:
+        said = "I told you: " + "; ".join(", ".join(v) if isinstance(v, list) else str(v) for v in (reading.get("answers") or {}).values()) + "."
     cur = s.next_id(getattr(s, "now", ""))
     s.asked(cur)
     s.now = cur
@@ -339,7 +342,7 @@ def test_a_name_on_no_list_goes_to_gemini_before_the_caller_is_asked():
     def told(name):
         s = flow.State()
         walk(s, {"Q1": BP, "C1.on_medication": "Yes"}, upto="C1.medicines")
-        _, problems = say(s, {"answers": {"C1.medicines": f"{name} 10 mg daily"}})
+        _, problems = say(s, {"answers": {"C1.medicines": f"{name} 10 mg daily"}}, said=f"I take {name}, 10 mg daily")
         return s, problems
 
     s, problems = told("Zorvanex")
@@ -351,7 +354,7 @@ def test_a_name_on_no_list_goes_to_gemini_before_the_caller_is_asked():
     s.looked_up["zorvanex"] = {"known": False}
     s.after_lookup("C1.medicines", problems)  # Gemini does not know it either: they are asked once, then it is kept as heard
     assert "say the name again, or spell it" in problems[0] and s.next_id(s.now) == "C1.medicines"
-    _, problems = say(s, {"answers": {"C1.medicines": "Zorvanex 10 mg daily"}})
+    _, problems = say(s, {"answers": {"C1.medicines": "Zorvanex 10 mg daily"}}, said="Zorvanex")
     assert not problems and s.next_id(s.now) == "C1.hospitalized" and 'Medicine not recognised: "zorvanex"' in s.flags[-1] and not s.unknown
 
 
@@ -607,7 +610,7 @@ def test_gemini_is_asked_with_a_word_to_the_caller_once_more_if_it_is_silent_and
         m.heard_out("Q16_details")
         m.outputs = ['{"act":"answer","answers":{"Q16_details":"Zorvanex 10 mg, Slowex, Kreptol, Mivaxin, Dulqor, Brantiz and Yelvorn"},"next":"Q16_reason"}\nAnd what is each one for?',
                      "I heard Slowex. Could you say that again, or spell it?"]
-        nxt, words = await heard(m, "Zorvanex and some others")
+        nxt, words = await heard(m, "Zorvanex 10 mg, Slowex, Kreptol, Mivaxin, Dulqor, Brantiz and Yelvorn")
         assert said == [("Let me check these medicines.", [])]  # said before Gemini is asked, and once
         assert sorted(set(asked)) == sorted(["zorvanex", "slowex", "kreptol", "mivaxin", "dulqor"]) and len(m.looked) == 5  # so many in one call, and no more
         assert asked.count("slowex") == 2 and asked.count("kreptol") == 2 and asked.count("zorvanex") == 1  # no answer: once more, and that is all
@@ -615,15 +618,271 @@ def test_gemini_is_asked_with_a_word_to_the_caller_once_more_if_it_is_silent_and
         assert found["zorvanex"]["known"] and found["kreptol"]["known"] and found["slowex"] == {"known": False, "failed": True} and "skipped" in found["yelvorn"]
         assert nxt == "Q16_details" and "spell" in words and any("From Gemini" in f for f in m.state.flags)
         m.outputs = ['{"act":"answer","answers":{"Q16_details":"Zorvanex 10 mg and Slowex"},"next":"Q16_reason"}\nAnd what is each one for?']
-        assert (await heard(m))[0] == "Q16_reason" and len(asked) == 7 and len(said) == 1  # nothing is looked up twice
+        assert (await heard(m, "Zorvanex 10 mg and Slowex"))[0] == "Q16_reason" and len(asked) == 7 and len(said) == 1  # nothing is looked up twice
         m = Mind(['{"act":"answer","answers":{"Q16_details":"Zorvanex 10 mg"},"next":"Q16_reason"}\nAnd what is it for?', "Could you spell that for me?"])
         m.look_up, m.say_now = look_up, say_now  # nobody to ask (no key): no word to the caller, and no request
         walk(m.state, {"Q16": "Yes"}, upto="Q16_details")
         m.heard_out("Q16_details")
-        assert (await heard(m))[0] == "Q16_details" and len(asked) == 7 and len(said) == 1 and m.state.looked_up["zorvanex"]["known"] is False
+        assert (await heard(m, "Zorvanex 10 mg"))[0] == "Q16_details" and len(asked) == 7 and len(said) == 1 and m.state.looked_up["zorvanex"]["known"] is False
         flow_brain.checks.LOOKUP_SECS, flow_brain.checks.MAX_LOOKUPS = was
         assert flow_brain.checks.MAX_LOOKUPS == 10 and flow_brain.checks.LOOKUP_TRIES == 2
     asyncio.run(go())
+
+
+# -- what the real calls of 23 Dec got wrong -------------------------------------------------------
+def test_an_answer_to_a_question_not_asked_yet_is_not_kept():
+    s = flow.State()
+    walk(s, upto="Q1")
+    _, problems = say(s, {"answers": {"Q1": "No", "Q7": "No", "Q10": "No", "Q11": "No"}}, said="No. Take a no for all the further questions.")
+    assert s.main["Q1"]["value"] == "No" and not {"Q7", "Q10", "Q11"} & set(s.main) and "have not been asked yet" in problems[0] and "Q7, Q10, Q11" in problems[0]
+    asked = walk(s)
+    assert {"Q7", "Q10", "Q11"} <= set(asked) and s.report()["complete"]  # each is asked in its turn
+    s = flow.State()  # "No scans", heard as "No skins" and filed under the skin question, while a condition is being asked about
+    walk(s, {"Q6": {"answers": {"Q6": "Yes"}, "new": [{"condition": "cancer", "name": "cancer"}]}}, upto="C1.last_scan")
+    say(s, {"answers": {"Q7": "No"}}, said="No skins.")
+    assert "Q7" not in s.main and s.next_id(s.now) == "C1.last_scan"
+    s = flow.State()  # an answer that comes one question late is for a question they did hear: kept
+    walk(s, {"weight": {"act": "unclear"}}, upto="weight")
+    say(s, {}, act="unclear")
+    say(s, {}, act="unclear")
+    say(s, {}, act="unclear")
+    assert s.next_id(s.now) == "Q1"
+    say(s, {"answers": {"weight": "65 kilograms"}}, said="65 kilograms")
+    assert s.main["weight"]["value"] == "65 kilograms" and s.next_id(s.now) == "Q1"
+
+
+def test_the_date_of_birth_with_a_row_of_numbers_after_it():
+    s = flow.State()
+    walk(s, upto="date_of_birth")
+    say(s, {"answers": {"date_of_birth": "2009-01-01"}}, said="ಒಂದು date of birth 1-1-2009, 1-2-3-4-5-6-7-8-9-10.")
+    assert s.main["date_of_birth"]["value"] == "2009-01-01"
+    assert flow.speech.said_date("15 March 2001, sorry, 5 March 2001", "2001-03-15") == "2001-03-05" and flow.speech.said_date("1 1 2001", "2001-01-11") == "2001-01-01"
+
+
+def test_a_medicine_is_not_an_illness_and_one_taken_back_leaves_the_no_they_gave():
+    s = flow.State()
+    walk(s, upto="Q3")
+    say(s, {"answers": {"Q3": "No"}, "new": [{"condition": "diabetes", "name": "Metformin"}]}, said="No. I take Metformin.")
+    assert not s.conditions and s.main["Q2"]["value"] == "No" and "takes Metformin" in s.notes
+    assert s.text("med_1") == "You mentioned Metformin. Have you ever been diagnosed with diabetes?"  # asked about, never assumed
+    s = flow.State()
+    walk(s, upto="Q3")
+    say(s, {"answers": {"Q3": "No"}, "new": [{"condition": "diabetes", "name": "sugar"}]}, said="No. But I have sugar.")
+    assert s.shown(s.main["Q2"]) == "Yes, told later: sugar" and any("told later" in f for f in s.flags)
+    say(s, {"drop": ["C1"]}, said="Who said I have sugar? I do not.")
+    assert s.shown(s.main["Q2"]) == "No" and not any("told later" in f for f in s.flags) and "Took back: sugar." in s.flags
+
+
+def test_a_clear_no_stays_when_they_go_on_to_tell_of_something_else():
+    s = flow.State()
+    walk(s, upto="Q4")
+    say(s, {"answers": {"Q4": "No"}, "new": [{"condition": "hypertension", "name": "hypertension"}]}, said="No, but I had hypertension.")
+    assert s.main["Q4"]["value"] == "No" and s.next_id(s.now) == "C1.diagnosed"
+    asked = walk(s)
+    assert "Q4" not in asked and "Q5" in asked
+    s = flow.State()  # no "no" in their words: what they told answers another question, and this one is still to be asked
+    walk(s, upto="Q4")
+    say(s, {"answers": {"Q4": "No"}, "new": [{"condition": "hypertension", "name": "hypertension"}]}, said="I have hypertension.")
+    assert "Q4" not in s.main
+
+
+def test_nothing_else_keeps_what_was_told_and_an_old_note_goes():
+    s = flow.State()
+    walk(s, {"Q1": BP, "C1.on_medication": {"answers": {"C1.on_medication": "Yes"}, "note": "takes Telma, Foritragx and Losar"}}, upto="C1.medicines")
+    assert s.notes == ["takes Telma, Foritragx and Losar"]
+    say(s, {"answers": {"C1.medicines": "Telma 40 mg, once daily"}}, said="Telma 40 mg, once daily")
+    assert not s.notes  # the names as first heard: out of date once the medicines are on the form
+    walk(s, {"Q7": {"answers": {"Q7": "No"}, "note": "takes Ecosprin daily"}}, upto="Q16")
+    assert s.notes == ["takes Ecosprin daily"]  # told elsewhere: it stays
+    say(s, {"answers": {"Q16": "Yes", "Q16_details": "Glycomet, same as the earlier ones"}, "more": {"Q16_details": "dosage"}}, said="Yes, I also take Glycomet, same as the earlier ones")
+    assert not s.unknown and s.next_id(s.now) == "Q16_details"  # "earlier" and "also" are no medicines
+    say(s, {"answers": {"Q16_details": "no others"}}, said="Yes, that's it.")
+    assert "Glycomet" in s.main["Q16_details"]["value"] and s.main["Q16_details"]["status"] == "answered" and s.next_id(s.now) == "Q16_reason"
+    assert not flow.checks.doubts("Told earlier: Telma. Also: Glycomet") and flow.checks.doubts("Zorvanex same dosage as earlier ones") == [("zorvanex", "")]
+
+
+def test_never_answers_when_and_a_reading_is_its_numbers():
+    s = flow.State()
+    walk(s, {"Q6": {"answers": {"Q6": "Yes"}, "new": [{"condition": "cancer", "name": "cancer"}]}}, upto="C1.last_scan")
+    _, problems = say(s, {"answers": {"C1.last_scan": "no scans"}}, said="No scans.")
+    assert not problems and s.conditions["C1"]["answers"]["last_scan"]["value"] == "no scans" and s.next_id(s.now) == "C1.recurrence_or_spread"
+    s = flow.State()
+    walk(s, {"Q1": BP}, upto="C1.bp_latest")
+    say(s, {"answers": {"C1.bp_latest": "2 weeks ago"}}, said="It would be two weeks ago.")
+    a = s.conditions["C1"]["answers"]["bp_latest"]
+    assert a["status"] == "partial" and a["more"] == "the two numbers of the reading" and s.next_id(s.now) == "C1.bp_latest"
+    s = flow.State()
+    walk(s, {"Q1": BP}, upto="C1.bp_latest")
+    say(s, {"answers": {"C1.bp_latest": "one thirty over eighty five"}}, said="one thirty over eighty five")
+    assert s.conditions["C1"]["answers"]["bp_latest"]["status"] == "answered"
+    odd = flow.checks.odd_time
+    born = flow.date(2009, 1, 1)
+    assert "1997 cannot be the year" in odd("What was your date of diagnosis?", "date", "Jan 97", born) and not odd("When?", "date", "Jan 97", flow.date(1980, 1, 1))
+    assert not odd("When?", "date", "March 12", born) and "not a day in the calendar" in odd("When?", "date", "March 32nd", born)
+
+
+def test_a_joke_is_not_kept_as_a_weight_and_they_may_end_the_call():
+    s = flow.State()
+    walk(s, upto="weight")
+    for heard in ("1750 kilograms", "weight of a baby elephant", "weight of a lion"):
+        say(s, {"heard": heard}, said=heard, act="impossible")
+    r = s.report()
+    assert r["applicant"]["weight"] == "" and s.next_id(s.now) == "Q1" and any('last heard: "weight of a lion"' in x for x in r["needs_review"])
+    s = flow.State()
+    walk(s, upto="weight")
+    for _ in range(3):
+        say(s, {"heard": "1750 kilograms"}, said="1750", act="impossible")
+    assert s.report()["applicant"]["weight"] == "1750 kilograms"  # a number said three times is kept as they said it, for a person to look at
+    s = flow.State()
+    walk(s, upto="Q5")
+    _, problems = say(s, {"answers": {"Q5": "No"}}, said="Yeah, mark it as no yourself and then maybe end the call. Completely exhausted.")
+    assert s.stopping and "stop the examination here" in problems[0] and "Q5" not in s.main
+    s = flow.State()
+    walk(s, upto="Q5")
+    say(s, {"answers": {"Q5": "No"}}, said="No. Please do not end the call, I will answer.")
+    assert not s.stopping and s.main["Q5"]["value"] == "No"
+
+
+def test_one_word_of_another_language_does_not_change_the_language():
+    m = Mind([])
+    m.current = "date_of_birth"
+    assert not m.may_switch("kn-IN", "ಒಂದು date of birth 1-1-2009, 1-2-3-4-5-6-7-8-9-10.")
+    assert m.may_switch("kn-IN", "ನನಗೆ ಅರ್ಥ ಆಗ್ತಿಲ್ಲ") and m.may_switch("kn-IN", "Illa amma, gottilla") and not m.may_switch("kn-IN", "I do not know that")
+    head = {"act": "repeat", "next": "date_of_birth", "lang": "kn-IN"}
+    m.fixed = False  # no language was chosen on the page
+    m.set_language("kn-IN")
+    assert m.language(head, "Artha aagilla nanage Englishalli kelu.") and m.lang == "en-IN" and m.pinned  # asked for in Kannada, in English letters
+
+
+# -- the decision model (prism.py): a second opinion, behind TELEMER_PRISM ------------------------------
+def choice(name, p=0.97):
+    return {"type": "choice", "choice": name, "confidence": p, "probabilities": {name: p}}
+
+
+def test_what_a_second_reading_takes_back():
+    weigh = flow_brain.prism.weigh
+    yes = {"act": "answer", "answers": {"Q1": "Yes"}, "next": "C1.diagnosed"}
+    assert weigh(yes, "Q1", True, {"doing": choice("answer"), "answer": choice("yes")}) == (yes, "", "")  # they agree: nothing changes
+    new, why, told = weigh(yes, "Q1", True, {"doing": choice("answer"), "answer": choice("none")})  # "65 kilograms", read as a yes
+    assert new["answers"] == {} and "no yes or no" in why and "NOT saved" in told and "Q1" in told
+    new, why, told = weigh(yes, "Q1", True, {"doing": choice("answer"), "answer": choice("no")})
+    assert new["answers"] == {} and "says no" in why and "yes or a no" in told
+    assert weigh(yes, "Q1", True, {"doing": choice("answer"), "answer": choice("none", 0.7)})[1] == ""  # not sure enough: the model's reading stands
+    assert weigh(yes, "Q1", True, {})[1] == "" and weigh(yes, "Q1", True, {"answer": {"type": "choice"}})[1] == ""  # no answer from it: nothing changes
+    new, why, told = weigh({"act": "answer", "answers": {"Q5": "No"}, "next": "Q6"}, "Q5", True, {"doing": choice("stop"), "answer": choice("no")})
+    assert new["act"] == "stop" and "answers" not in new and not told  # "mark it as no and end the call": asked whether to stop, before anything is noted
+    new, why, _ = weigh({"act": "answer", "answers": {"C1.since": "long"}, "new": [{"condition": "x", "name": "y"}]}, "C1.since", False, {"doing": choice("other")})
+    assert new == {"act": "unclear"} and "not about the question" in why  # talk to somebody else in the room
+    text = {"act": "answer", "answers": {"C1.since": "2019"}}
+    assert weigh(text, "C1.since", False, {"doing": choice("answer"), "answer": choice("none")}) == (text, "", "")  # only yes-or-no questions have a yes or a no
+    unclear = {"act": "unclear", "next": "Q1"}
+    assert weigh(unclear, "Q1", True, {"doing": choice("answer"), "answer": choice("yes")}) == (unclear, "", "")  # it never adds an answer
+
+
+class Second(Mind):
+    """A mind with a pretend decision model: ``opinions`` maps a question's id to its answer; what was asked is kept."""
+
+    def __init__(self, outputs, opinions):
+        super().__init__(outputs)
+        self.opinions_given, self.decided = opinions, []
+
+    async def decision(self, state, questions, secs):
+        self.decided.append((state, questions))
+        if isinstance(self.opinions_given, Exception):
+            raise self.opinions_given
+        return {k: self.opinions_given[k] for k in questions if k in self.opinions_given}, 120
+
+
+def test_the_second_reading_in_a_call():
+    async def go():
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"TELEMER_PRISM": "on"}):
+            m = Second(['{"act":"answer","answers":{"Q1":"Yes"},"next":"Q1"}\nWhich one is it?', "Sorry, was that a yes or a no?"], {"doing": choice("answer"), "answer": choice("none")})
+            walk(m.state, upto="Q1")
+            m.heard_out("Q1")
+            nxt, words = await heard(m, "65 kilograms")
+            state, questions = m.decided[0]
+            assert state["The applicant replied"] == "65 kilograms" and "circulatory" in state["The examiner asked"] and set(questions) == {"doing", "answer"}
+            assert nxt == "Q1" and words == "Sorry, was that a yes or a no?" and "Q1" not in m.state.main  # nothing was noted, and it is asked again
+            assert "no clear yes or no" in m.asked_for[-1][1][0] and m.state.free["Q1"] == 1 and m.budget.tokens == 120 and m.log.use["prism_tokens"] == 120
+            m.outputs = ['{"act":"answer","answers":{"Q1":"Yes"},"next":"Q1"}\nWhich one is it?']
+            nxt, _ = await heard(m, "65 kilograms, I said")  # once a question: now the model's reading stands, with a flag
+            assert m.state.main["Q1"]["value"] == "Yes" and any("second reading did not agree" in f for f in m.state.flags)
+            # an illness the reply does not tell of
+            m = Second(['{"act":"answer","answers":{"C1.on_medication":"Yes"},"new":[{"condition":"diabetes","name":"diabetes"}],"next":"C1.medicines"}\nWhich ones?'],
+                       {"doing": choice("answer"), "answer": choice("yes"), "c0": {"type": "noul", "noul": 0.02}})
+            walk(m.state, {"Q1": BP}, upto="C1.on_medication")
+            m.current = "C1.on_medication"; m.heard_out("C1.on_medication")
+            nxt, _ = await heard(m, "Yes, I take some tablets")
+            assert list(m.state.conditions) == ["C1"] and nxt == "C1.medicines" and "diabetes" in m.decided[-1][1]["c0"]["instructions"]
+            # it does not answer: the call goes on as without it, and after three failures in a row it is not asked again
+            m = Second(['{"act":"answer","answers":{"Q1":"No"},"next":"Q2"}\nAny hormonal trouble?', '{"act":"answer","answers":{"Q2":"No"},"next":"Q3"}\nAny breathing trouble?',
+                        '{"act":"answer","answers":{"Q3":"No"},"next":"Q4"}\nEars?', '{"act":"answer","answers":{"Q4":"No"},"next":"Q5"}\nStomach?'], RuntimeError("Prism answered 503"))
+            walk(m.state, upto="Q1")
+            m.heard_out("Q1")
+            for want in ("Q2", "Q3", "Q4", "Q5"):
+                assert (await heard(m, "No"))[0] == want
+            assert len(m.decided) == 3 and m.budget.fails == 3 and not m.budget.open()
+            # the limit for one call
+            m = Second(['{"act":"answer","answers":{"Q1":"No"},"next":"Q2"}\nAny hormonal trouble?'], {})
+            m.budget = flow_brain.prism.Budget(rupees=0.0001)
+            walk(m.state, upto="Q1")
+            m.heard_out("Q1")
+            assert (await heard(m, "No"))[0] == "Q2" and not m.decided
+        m = Second(['{"act":"answer","answers":{"Q1":"Yes"},"next":"Q1"}\nWhich one is it?'], {"doing": choice("answer"), "answer": choice("none")})
+        walk(m.state, upto="Q1")
+        m.heard_out("Q1")
+        await heard(m, "65 kilograms")
+        assert not m.decided and m.state.main["Q1"]["value"] == "Yes"  # switched off: nothing is asked of it, and nothing changes
+    asyncio.run(go())
+
+
+def test_the_words_are_checked_only_when_all_of_it_is_on():
+    async def go():
+        from unittest import mock
+        outputs = ['{"act":"answer","answers":{"Q1":"No"},"next":"Q2"}\nNoted. When was your last scan?', "Do you have any hormonal problems?"]
+        with mock.patch.dict(os.environ, {"TELEMER_PRISM": "all"}):
+            m = Second(list(outputs), {"doing": choice("answer"), "answer": choice("no"), "asks": choice("other")})
+            walk(m.state, upto="Q1")
+            m.heard_out("Q1")
+            nxt, words = await heard(m, "No")
+            asked = [q for _, q in m.decided if "asks" in q]
+            assert nxt == "Q2" and words == m.state.text("Q2") and len(asked) == 2  # neither request asked it: the script's own sentence
+            m = Second(list(outputs), {"doing": choice("answer"), "answer": choice("no"), "asks": choice("same")})
+            walk(m.state, upto="Q1")
+            m.heard_out("Q1")
+            assert await heard(m, "No") == ("Q2", "Noted. When was your last scan?")  # it says the words are right: they are spoken
+        with mock.patch.dict(os.environ, {"TELEMER_PRISM": "on"}):
+            m = Second(list(outputs), {"doing": choice("answer"), "answer": choice("no"), "asks": choice("other")})
+            walk(m.state, upto="Q1")
+            m.heard_out("Q1")
+            assert await heard(m, "No") == ("Q2", "Noted. When was your last scan?") and not [q for _, q in m.decided if "asks" in q]
+    asyncio.run(go())
+
+
+def test_the_replay_stops_at_its_limit_and_never_asks_twice():
+    import tempfile
+    from unittest import mock
+
+    import prism_replay
+    asked = []
+
+    async def decide(http, key, state, questions, secs=0):
+        asked.append(state)
+        if state == "fails":
+            raise RuntimeError("Prism answered 500")
+        return {"doing": choice("answer")}, 100_000  # Rs 0.40 a request
+
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(prism_replay, "SPEND", Path(tmp) / "spend.json"), mock.patch.object(prism_replay, "GAP", 0), \
+            mock.patch.object(prism_replay.prism, "decide", decide), mock.patch.object(prism_replay.call_log, "api_key", lambda: "test-key"):
+        todo = [{"what": "reply", "args": (f"reply {n}", {})} for n in range(10)]
+        done = asyncio.run(prism_replay.run(todo, 1.0))
+        assert len(done) == 2 and prism_replay.spent() == {"tokens": 200_000, "requests": 2, "largest": 100_000}  # the third would pass Rs 1
+        assert not asyncio.run(prism_replay.run([{"what": "reply", "args": ("once more", {})}], 1.0)) and len(asked) == 2  # a later run counts what the earlier ones spent
+        asked.clear()
+        done = asyncio.run(prism_replay.run([{"what": "reply", "args": ("fails", {})} for _ in range(10)], 20.0))
+        assert len(asked) == 3 and all("error" in r for r in done)  # three failures in a row end it, and none is tried again
+    assert prism_replay.HARD_LIMIT == 20
 
 
 # -- whole calls ------------------------------------------------------------------------------
@@ -739,6 +998,18 @@ async def call_with_a_reply_nobody_can_make_out(fake):
     assert r["complete"] and any("weight" in x and "not answered" in x for x in r["needs_review"])
 
 
+def saying(text):
+    """A caller who says the same words to every question (the pretend model reads its answers from a list, not from them)."""
+    async def talk(ws, seen):
+        n = 1
+        while not t.count(seen, "ended"):
+            await t.until(lambda: t.count(seen, "status", status="listening") >= n or t.count(seen, "ended"))
+            n += 1
+            if not t.count(seen, "ended") and not ws.closed:
+                await ws.send_json({"t": "typed", "text": text})
+    return talk
+
+
 async def call_with_a_medicine_on_no_list_and_a_wish_for_a_person(fake):
     usual = reader({**WHO, "Q16": "Yes", "Q16_details": "Zorvanex 10 mg daily", "Q16_reason": "for my blood pressure, I think"})
 
@@ -748,7 +1019,7 @@ async def call_with_a_medicine_on_no_list_and_a_wish_for_a_person(fake):
         return usual(cur, said, msg)
 
     fake.brain = brain
-    seen = await t.ring(fake, t.answer_all)
+    seen = await t.ring(fake, saying("Zorvanex, 10 mg"))  # a name is looked up only when they said it themselves
     r = seen[-1]["report"]
     (_, _), (sent, headers) = fake.gemini  # the first brought no answer: asked once more, and no third time. Nothing of the applicant is in it
     at = fake.spoken.index("Let me check this medicine.")
