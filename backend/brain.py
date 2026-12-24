@@ -38,6 +38,8 @@ ABOUT = "Now, about your {name}."
 TRANSLATED = {f.stem: json.loads(f.read_text(encoding="utf-8")) for f in (HERE / "languages").glob("*.json")}
 #: How sure Sarvam must be that a sound is speech (its default is 0.3).
 VOICE_AT = 0.5
+#: How fast she speaks: 1.0 is the voice's own speed; Sarvam takes 0.5 to 2.0 for both voices (its page, 24 Dec 2026).
+PACE = 1.25
 #: A reply is held back for more words this often, then given: people talking nearby must not keep her silent.
 MAX_HOLDS = 2
 #: The same in every language: "No, nothing." does not show that they now want English.
@@ -61,7 +63,6 @@ class Brain:
         self.fixed = language in LANGS
         self.lang = language if self.fixed else "en-IN"
         self.languages = [self.lang]
-        self.pinned = False  # they asked for this language: kept, whatever they speak themselves
         self.log, self.state = log, form.State()
         self.history: list[tuple[str, str]] = []
         self.current = "A2"
@@ -81,7 +82,7 @@ class Brain:
 
     def follow_language(self, lang, text: str) -> None:
         lang = str(lang or "").replace("or-IN", "od-IN")
-        if not self.fixed and not self.pinned and lang in LANGS and lang != self.lang and self.may_switch(lang, text):
+        if not self.fixed and lang in LANGS and lang != self.lang and self.may_switch(lang, text):
             self.set_language(lang)
 
     def tongue(self) -> str:
@@ -200,11 +201,10 @@ class Brain:
             lang, switched = str(head.get("lang") or ""), False
             speak = form.asked_language(said) or str(head.get("speak") or "")
             if speak in LANGS and form.LANGUAGE.search(said) and not self.fixed:
-                self.pinned = True
                 if speak != self.lang:
                     self.set_language(speak)
                     switched = True
-            elif lang in LANGS and lang != self.lang and not self.fixed and not self.pinned and (
+            elif lang in LANGS and lang != self.lang and not self.fixed and (
                 self.may_switch(lang, said) or LANGS[lang][0].lower() in said.lower()
             ):
                 self.set_language(lang)

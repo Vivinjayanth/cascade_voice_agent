@@ -12,10 +12,11 @@ import time
 from urllib.parse import urlencode, urlparse
 
 import aiohttp
+from yarl import URL
 from aiohttp import web
 
 import form
-from brain import API, FILLER, LANGS, LLM_MODEL, MAX_HOLDS, PAUSE_MS, SILENT_SECS, V4, VOICE_AT, Brain, _once, language_of, phrases
+from brain import API, FILLER, LANGS, LLM_MODEL, MAX_HOLDS, MORE_SECS, PACE, PAUSE_MS, SILENT_SECS, V4, VOICE_AT, Brain, _once, language_of, phrases
 from call_log import PRICE, ROOT, Log, api_key
 import prism
 from flow_brain import FlowBrain
@@ -37,6 +38,20 @@ GEMINI_PRICE = {"llm_in": 67.5 / 1e6, "llm_cached": 6.75 / 1e6, "llm_out": 337.5
 def llm_name() -> str:
     """The model in use. Read at each request, so no restart is needed; without a Gemini key it stays Sarvam."""
     return GEMINI_LLM if os.getenv("TELEMER_LLM", "").lower() == "gemini" and gemini_key() else LLM_MODEL
+
+
+#: An idle connection to the model is kept this long (seconds). aiohttp drops one after 15, and a turn of a call is longer than that:
+#: every reply then began by connecting again (50 to 240 ms, measured 24 Dec 2026). Sarvam and Google both keep one open for 45 s at least.
+KEEP_OPEN = 300
+
+
+async def warm(http: aiohttp.ClientSession, key: str) -> None:
+    """Connects to the model while the greeting is spoken, so the first reply does not wait for that either. Nothing is asked of it."""
+    try:
+        async with http.get(URL(llm_request(key, [], 0, 1)[0]).origin(), timeout=aiohttp.ClientTimeout(total=5)) as r:
+            await r.read()
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        pass  # the first reply connects, as before
 
 
 def llm_request(sarvam_key: str, messages: list[dict], temperature: float, max_tokens: int) -> tuple[str, dict, dict]:
@@ -63,6 +78,7 @@ class Call(Brain):
         self.snapshot = None
         self.hints = True  # the names of medicines, for speech to text
         self.speech_end = self.quiet_since = self.spoke_at = time.monotonic()
+        self.speak_from = 0.0  # she says nothing before this: the wait for more words, which runs beside the request (reply_when_done)
         self.silences = self.turn_no = self.holds = 0
         self.played, self.over = asyncio.Event(), asyncio.Event()
         self.uttered: tuple[str, str, bool] | None = None  # what was last spoken: (its words, the question it asks, whether all of them had come)
@@ -203,7 +219,13 @@ class Call(Brain):
         self.task = asyncio.create_task(self.guarded(self.reply(self.said) if typed else self.reply_when_done(self.said)))
 
     async def reply_when_done(self, said: str) -> None:
-        await asyncio.sleep(self.wait_after(said))
+        wait = self.wait_after(said)
+        if wait >= MORE_SECS:  # they stopped in the middle of a sentence: more is coming, nothing is asked yet
+            await asyncio.sleep(wait)
+            wait = 0
+        # The short wait for more words runs beside the request, not before it: she is silent as long, and answers that much sooner.
+        # If they do go on, the reply is taken back as before (heard: take_back), at the price of one request.
+        self.speak_from = time.monotonic() + wait
         await self.reply(said)
 
     async def stop_reply(self) -> None:
@@ -217,7 +239,10 @@ class Call(Brain):
         said = self.said
         await self.stop_reply()
         if self.snapshot:
-            self.holds += 1
+            if time.monotonic() < self.speak_from:
+                self.turn_no -= 1  # still inside the wait for more words: as if nothing had been asked yet, and no hold is used up
+            else:
+                self.holds += 1
             self.state, self.current, self.history = self.snapshot
             self.snapshot = None
         self.said = said
@@ -297,8 +322,10 @@ class Call(Brain):
         if not silent:
             await self.tell("said", text=said, turn=self.turn_no)
         nxt, stream = await self.plan(said, turn, silent)
-        await self.show_form()
         turn["t_checked"] = time.monotonic()
+        if self.speak_from > time.monotonic():
+            await asyncio.sleep(self.speak_from - time.monotonic())
+        await self.show_form()
         self.closing = nxt == "END"
         await self.speak(stream, turn, nxt, record=not silent)
         if nxt == "END":
@@ -366,7 +393,7 @@ class Call(Brain):
             turn["t_text"] = time.monotonic()
             config = {"type": "config", "data": {
                 "language_code": lang, "speaker": speaker, "output_audio_codec": "linear16", "speech_sample_rate": 24000,
-                "min_buffer_size": 30, "max_chunk_length": 150,
+                "min_buffer_size": 30, "max_chunk_length": 150, "pace": PACE,
             }}
             try:
                 await voice.send_json(config)
@@ -598,7 +625,8 @@ async def call(request):
         return browser
     LIVE.add(browser)
     try:
-        async with aiohttp.ClientSession() as http:
+        async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(keepalive_timeout=KEEP_OPEN)) as http:
+            warming = asyncio.create_task(warm(http, key))  # noqa: F841  kept, so that it is not dropped half way
             await call_kind()(browser, http, key, request.query.get("language", "")).run()
     finally:
         LIVE.discard(browser)

@@ -44,6 +44,15 @@ def birth(value: str, today: date | None = None) -> tuple[str, bool]:
     return "", False
 
 
+def too_early(value: str, illness: str, year: int, today: date | None = None) -> str:
+    """Why this time cannot be right for an illness nobody had before ``year`` (the script's "first_known"). "" if it can."""
+    today = today or date.today()
+    years = [int(y) for y in re.findall(r"\b(?:19|20)\d\d\b" + _NOT_A_YEAR, value, re.I)]
+    years += [today.year - int(form._NUMBERS.get(n.lower(), n)) for n in re.findall(r"\b(\d{1,2}|[a-z]+)\s+years?\s+(?:ago|back|before)\b", value, re.I) if str(form._NUMBERS.get(n.lower(), n)).isdigit()]
+    early = [y for y in years if y < year]
+    return f"{early[0]} cannot be the year: {illness} was first known in {year}" if early else ""
+
+
 def odd_time(question: str, kind: str, value: str, born: date | None, today: date | None = None) -> str:
     """Why a time in this answer cannot be right: not in the calendar, still to come, before they were born, or longer than they have lived. "" if none."""
     today = today or date.today()
