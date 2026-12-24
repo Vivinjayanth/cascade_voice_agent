@@ -55,6 +55,14 @@ Start with `TELEMER_FLOW=json` to run calls on it (Windows: `set TELEMER_FLOW=js
 - `TELEMER_LLM=gemini` gives the reading of replies and the wording of questions (and the recorder) to Gemini (`gemini-3.6-flash`, least
   thinking, `GEMINI_API_KEY` in `.env`) in place of Sarvam's model. Hearing and speaking stay with Sarvam. The applicant's words then go to
   Google. Without the setting, or without the key, nothing changes.
+- `TELEMER_PRISM=on` adds a second opinion from Sarvam's decision model (`sarvam-prism`, `backend/prism.py`), asked beside the language model, so
+  it adds no waiting unless it is slow. It only takes things back: a yes or a no the reply did not give, an answer to words that were not
+  about the question, an illness the reply does not tell of, a word that is no medicine before it is looked up; and it hears "end the call".
+  An answer is taken back once a question; after that the model's reading stands, with a flag. `TELEMER_PRISM=all` also holds the words
+  back until they are known to ask the question that is due (one more request, then the script's own sentence). One call uses at most
+  Rs 2 and 400 requests (`PRISM_CALL_RUPEES`, `PRISM_CALL_REQUESTS`); three failures in a row and it is left out for the rest of the call.
+  `python backend/prism_replay.py` tries it on the calls already in `calls/`, with its own limit in rupees.
+- A reply cannot answer a yes-or-no question of the list that was not asked yet: every question of the script is asked in its turn.
 - When medicines were told with a condition, "are you taking any medicines?" becomes "Earlier you mentioned ... Were these prescribed by a doctor,
   and are you taking any others?": they are never written down as taking none, and only what is new is asked for.
 - Half an answer that is completed later is put together and read back once ("fasting 17; around 90, is that right?").

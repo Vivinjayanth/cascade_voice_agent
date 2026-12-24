@@ -149,9 +149,10 @@ def iso_date(value: str) -> str:
     return found[0][2] if found else value
 
 
-def said_date(said: str) -> str:
+def said_date(said: str, read: str = "") -> str:
     """The date in their own words, "1 1 2001" or "one one two thousand one", as 2001-01-01; "" where there is none.
-    A model reads such a row of numbers as another date now and then, so its version is not used. Of two dates the last counts: "15 March 2001, sorry, 5 March 2001"."""
+    A model reads such a row of numbers as another date now and then, so its version is not used. Of two dates the last counts: "15 March 2001, sorry, 5 March 2001".
+    ``read``: the date the model read. When their words hold several dates and this is one of them, it is the one: "1-1-2009, 1-2-3-4-5-6-7-8-9-10" is not 8-9-10."""
     def number(m):
         a, b = NUMBERS.get(m["tens"].lower(), 0), NUMBERS.get(m["ones"].lower(), 0) or _ORDINALS.get(m["ones"].lower(), 0)
         return str(a + b)
@@ -165,4 +166,7 @@ def said_date(said: str) -> str:
     found = [f for f in _found(text) if not re.search(r"\bnot\W+(?:on |the )*$", text[:f[0]], re.I)]  # "1 1 2001, not 1 1 1991"
     if not found or re.search(r"\b(?:19|20)\d\d\b", text[found[-1][1]:]) and not re.search(r"\bnot\b", text[found[-1][1]:], re.I):
         return ""  # "5 March 2001, no, 2002": for the model to read
-    return found[-1][2]
+    dates = [f[2] for f in found]
+    if len(set(dates)) > 1 and read in dates and not re.search(r"\b(?:sorry|no|not|mean|actually|correction|rather)\b", text[found[0][1]:found[-1][0]], re.I):
+        return read  # nothing between them takes the first one back: a row of numbers after it is no second date
+    return dates[-1]

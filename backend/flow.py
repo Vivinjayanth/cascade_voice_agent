@@ -46,6 +46,17 @@ SAYS_YES_OR_NO = re.compile(r"\b(?:yes|yeah|yep|no|nope|not|never|none|nothing|h
 #: A time, for a question that asks when.
 _TIME = re.compile(rf"\d|\b(?:ago|years?|months?|weeks?|days?|born|birth|child|since|last|recent|yesterday|today|decade|long|young|teen|age|school|college|never|not yet|haven'?t|{checks._MONTH}|{form._N})\b", re.I)
 NONE_MORE = re.compile(r"^\W*(?:no(?:ne| others?| more)?|nothing(?: else)?|that'?s all|only these)\b", re.I)
+#: "No, that's all" and nothing more: said after "anything else?", it adds nothing and takes nothing away.
+ONLY_NONE = re.compile(r"^\W*(?:no(?:ne)?(?: others?| more| other (?:medicines?|tablets?))?|nothing(?: else| more)?|that'?s (?:all|it)|only (?:these|those))\W*$", re.I)
+#: It never happened ("no scans", "I have not had one"): an answer to a question that asks when.
+NEVER = re.compile(r"^\W*(?:no|none|not|never|nil|nothing)\b\W+\w|\b(?:did ?n'?t|have ?n'?t|has ?n'?t|was ?n'?t|were ?n'?t)\b|\bnot (?:done|had|taken|been|yet)\b", re.I)
+#: They said no in their own words, whatever else they told.
+SAID_NO = re.compile(r"^\W*(?:no|nope|nah|nahin?|illa|ille|ledu|alla|beda)\b|^\W*(?:नहीं|ಇಲ್ಲ|లేదు|இல்லை|ഇല്ല)", re.I)
+#: They want the call itself to stop.
+ENDS_CALL = re.compile(r"\b(?:end|cut|stop|disconnect|finish|close)\s+(?:(?:the|this|my)\s+)?(?:call|phone|line)\b|\bhang up\b", re.I)
+_NOT_THAT = re.compile(r"\b(?:don'?t|do not|not|never)\W+(?:\w+\W+)?(?:end|cut|stop|disconnect|finish|close|hang)\b", re.I)
+#: A note that only says which medicines they take.
+_TAKES = re.compile(r"^\W*(?:(?:he|she|they|applicant)\W+)?(?:takes?|taking|is on|on|uses?|using)\b", re.I)
 DONT_KNOW = re.compile(r"\b(?:don'?t|do not|does not|doesn'?t|not|can'?t|cannot) (?:know|remember|recall|sure)\b|\bno idea\b|\bforgot\b", re.I)
 SHOWN = {"answered": "done", "does_not_know": "done", "partial": "open", "refused": "refused", "unclear": "unanswered"}
 LABEL = {"consent": "Consent to proceed", "declaration": "Final declaration", "review_correct": "Applicant confirmed the summary"}
@@ -82,6 +93,8 @@ class State:
         self.declined: dict[str, int] = {}
         self.checked: set[str] = set()  # a "no" against what they told, asked about once
         self.notes: list[str] = []
+        self.note_at: dict[str, str] = {}  # the question on the table when each note was taken
+        self.ahead: list[tuple[int, str]] = []  # (reply, line): answers read for questions not asked yet, and not kept
         self.flags: list[str] = []
         self.ended = ""  # why the call stops early
         self.odd: dict[str, int] = {}  # times a line was answered with a time that cannot be
@@ -241,7 +254,7 @@ class State:
         parts = [str(v).strip() for v in value if str(v).strip()] if isinstance(value, (list, tuple)) else None
         text = ", ".join(parts) if parts is not None else str(value if value is not None else "").strip()
         if q["id"] == "date_of_birth":  # their own words first: a model reads a row of numbers as another date now and then
-            text = speech.said_date(self.said) or speech.iso_date(text)
+            text = speech.said_date(self.said, speech.iso_date(text)) or speech.iso_date(text)
         if q["id"] == "full_name":
             text = re.sub(r"(?:\W+(?:and|or|but|so))+\W*$", "", text)  # "My name is Asha and": the sentence went on
         if not text:
@@ -259,7 +272,7 @@ class State:
             if found:
                 return (found if q["type"] == "multi_choice" else found[0]), "answered", ""
             return (text, "does_not_know", "") if unknown else (None, None, f"this must be one of: {', '.join(options)}. Ask which, if they did not say")
-        if q["type"] in ("date", "month") and not unknown and not _TIME.search(text):
+        if q["type"] in ("date", "month") and not unknown and not _TIME.search(text) and not NEVER.search(text):
             return None, None, "no date or time was heard: ask when, if they did not say"
         return text, "does_not_know" if unknown else "answered", ""
 
@@ -295,6 +308,11 @@ class State:
             new.update(value=f"{old['value']}; {value}", status="partial", confirm=True, more="to be confirmed by them")
             if iid == current:
                 problems.append(f'{iid}: put together you now have "{new["value"]}" for this. It is NOT saved as final. Say exactly that back to them, and ask whether it is right.')
+        if (old and status == "answered" and q["type"] == "text" and isinstance(value, str) and ONLY_NONE.match(value) and isinstance(old.get("value"), str)
+                and old["value"] and not ONLY_NONE.match(old["value"]) and (old["status"] == "partial" or checks.MED_LINE.search(self.text(iid)))):
+            # "Anything else?" - "No, that's all": what they told before stays as it is
+            answers[q["id"]] = {**{k: v for k, v in old.items() if k not in ("part", "confirm")}, "status": "answered", "turns": old["turns"] + [n]}
+            return True
         if why and iid != current:
             return False  # told in passing: asked in its turn, and looked at then
         if why:
@@ -368,6 +386,12 @@ class State:
         at, a = c["told_at"], self.main.get(c["told_at"] or "")
         if a and a.get("value") == "Yes" and not any(x["told_at"] == at for _, x in self.live()):
             self.main[at] = {**{k: v for k, v in a.items() if k != "detail"}, "value": "No", "before": a.get("before", []) + ["Yes"]}
+        for q in MAIN:  # a "no" that was turned into "yes, told later" because of it: the no they gave stands again
+            b = self.main.get(q["id"])
+            if (b and c["condition"] in q.get("leads_to", []) and b.get("value") == "Yes" and b.get("detail") == f"told later: {c['name']}"
+                    and not any(x["condition"] in q["leads_to"] or x["told_at"] == q["id"] for _, x in self.live())):
+                self.main[q["id"]] = {**{k: v for k, v in b.items() if k != "detail"}, "value": "No", "before": [x for x in b.get("before", []) if x != "No"]}
+                self.flags = [f for f in self.flags if f != f"{c['name']}: said no when asked about it, told later."]
 
     def apply(self, reading: dict, current: str, said: str, n: int) -> tuple[list[str], list[str]]:
         """Takes one reading of a reply. Returns (what the agent must put right before going on, the conditions it opened)."""
@@ -395,13 +419,26 @@ class State:
                 self.odd[current] = self.odd.get(current, 0) + 1
                 self.free[current] = self.free.get(current, 0) + 1
             if q and self.odd.get(current, 0) >= checks.MAX_ODD and self.is_open(current):
-                found[q["id"]] = {"value": str(reading.get("heard") or said)[:200], "status": "answered", "turns": [n], "flag": f"unverified: said {self.odd[current]} times, and it cannot be right"}
+                heard = str(reading.get("heard") or said)[:200]
+                if (current in ("height", "weight") or "blood pressure reading" in self.text(current)) and not re.search(r"\d", heard):
+                    # "the weight of a lion": no number at all is not a value to keep
+                    found[q["id"]] = {"value": None, "status": "unclear", "turns": [n], "flag": f'no usable answer in {self.odd[current]} tries; last heard: "{heard}"'}
+                else:
+                    found[q["id"]] = {"value": heard, "status": "answered", "turns": [n], "flag": f"unverified: said {self.odd[current]} times, and it cannot be right"}
+        ahead = [str(i) for i in answers if self._ahead(str(i), current)]
         for iid, value in answers.items():
-            if self.write(str(iid), value, n, problems, current):
+            if str(iid) not in ahead and self.write(str(iid), value, n, problems, current):
                 wrote.append(str(iid))
+        if ahead:  # each question of the script is asked: a reply cannot answer the list ahead
+            self.ahead += [(n, i) for i in ahead if (n, i) not in self.ahead]
+            problems.append(f"{current}: nothing was saved for {', '.join(ahead)}: those questions have not been asked yet, and each one is asked in its turn. "
+                            "If they asked you to skip questions or to take one answer for all of them, tell them kindly in one short sentence that each must be asked. Otherwise do not mention it.")
         named = []
         for new in _list(reading.get("new")) if act not in NO_ANSWER else []:
             if not isinstance(new, dict):
+                continue
+            if self._only_a_medicine(str(new.get("name") or "")):  # "I take Metformin" tells of no illness: it is asked about, never assumed
+                self._note(f"takes {' '.join(str(new['name']).split())[:80]}", current)
                 continue
             cid, fresh = self.open(new, current, problems)
             if cid:
@@ -410,13 +447,14 @@ class State:
                 told = new.get("told") if isinstance(new.get("told"), dict) else {}
                 wrote += [f"{cid}.{slot}" for slot, value in told.items() if self.write(f"{cid}.{slot}", value, n, problems, current)]
         under = lambda c: c["told_at"] == current or c["condition"] in MAIN_BY[current].get("leads_to", [])  # noqa: E731
-        if current in NAMES and current in wrote and named and not any(under(c) for _, c in self.live()):
+        said_no = self.main.get(current, {}).get("value") == "No" and (form.yes_no(said) == "no" or bool(SAID_NO.match(said)))
+        if current in NAMES and current in wrote and named and not any(under(c) for _, c in self.live()) and not said_no:
             del self.main[current]  # what they told belongs elsewhere: this question is still to be asked
             wrote.remove(current)
         for cid in _list(reading.get("drop")):
             self.drop(str(cid))
-        if reading.get("note") and str(reading["note"]) not in self.notes:
-            self.notes.append(str(reading["note"])[:300])
+        if reading.get("note"):
+            self._note(str(reading["note"])[:300], current)
         for iid, missing in (reading.get("more") if isinstance(reading.get("more"), dict) else {}).items():
             q, found, _ = self.question(str(iid))
             a = found.get(q["id"]) if q else None
@@ -424,8 +462,10 @@ class State:
                 a["more"] = str(missing)[:200]
                 if self.asks.get(str(iid), 0) < 2:
                     a["status"], a["part"] = "partial", True  # asked for once more, then left with a flag
+        self._numbers(wrote)
         self._settle(wrote, opened, problems)
         self._medicines(current, wrote, problems)
+        self._old_notes(wrote)
         self._told_before(wrote)
         if any(p.startswith(f"{current}: ") and "NOT saved" in p and "Ask for what is missing" not in p for p in problems) and self.once(f"free:{current}:{n}"):
             self.free[current] = self.free.get(current, 0) + 1  # asked again because of what we found, not because they did not answer
@@ -434,10 +474,48 @@ class State:
         self.transcript.append({"n": n, "who": "applicant", "text": said, "asked": current, "act": act, "tags": wrote})
         return problems, opened
 
+    def _ahead(self, iid: str, current: str) -> bool:
+        """A yes-or-no question of the script that they have not heard yet. A reply may tell more of a condition, or put right what was asked before; it never answers the list ahead."""
+        q = MAIN_BY.get(iid)
+        return bool(q) and iid != current and not self.asks.get(iid) and q["type"] == "yes_no" and SECTION[iid] != "opening" and iid not in self.main
+
+    def _only_a_medicine(self, name: str) -> bool:
+        """What the model named as an illness is the name of a medicine and nothing else."""
+        text = speech.roman(name).lower()
+        meds = [w for m in medicines.named(name) for w in m.split()] + [h for h, f in self.looked_up.items() if f.get("known") and h in text]
+        rest = [w for w in re.findall(r"[a-z]+", text) if len(w) > 3 and w not in meds and not any(w in h.split() for h in meds) and w not in ("tablet", "tablets", "medicine", "medication", "daily", "takes", "taking")]
+        return bool(meds) and not rest
+
+    def _note(self, text: str, current: str) -> None:
+        if text and text not in self.notes:
+            self.notes.append(text)
+            self.note_at[text] = current
+
+    def _old_notes(self, wrote: list[str]) -> None:
+        """"takes Udapa, Foritragx": noted when they were first named, under a condition. Once that condition's medicines are on the form, the note is out of date."""
+        for iid in wrote:
+            q, answers, c = self.question(iid)
+            if c is None or q["type"] != "text" or not checks.MED_LINE.search(self.text(iid)) or answers.get(q["id"], {}).get("status") not in ("answered", "partial"):
+                continue
+            lead = iid.split(".")[0] + "."
+            self.notes = [x for x in self.notes if not (_TAKES.match(x) and self.note_at.get(x, "").startswith(lead))]
+
+    def _numbers(self, wrote: list[str]) -> None:
+        """A blood pressure reading is its numbers: "two weeks ago" or "normal" is kept, and the numbers are asked for once more."""
+        for iid in wrote:
+            q, answers, _ = self.question(iid)
+            a = answers.get(q["id"])
+            if not a or a["status"] != "answered" or a.get("more") or "blood pressure reading" not in self.text(iid):
+                continue
+            if not any(40 <= int(x) <= 300 for x in re.findall(r"\d+", speech.digits(self.shown(a)))):
+                a["more"] = "the two numbers of the reading"
+                if self.asks.get(iid, 0) < 2:
+                    a["status"], a["part"] = "partial", True
+
     def _leaving(self, act: str, current: str, said: str, problems: list[str]) -> bool:
         """They ask for a person, or do not want to go on: asked once whether to stop, and then the call ends. True when the reply is about that only."""
         waiting, self.stopping = self.stopping, False
-        wants = act in ("human", "stop") or bool(form.WANTS_OUT.search(said))
+        wants = act in ("human", "stop") or bool(form.WANTS_OUT.search(said)) or bool(ENDS_CALL.search(said) and not _NOT_THAT.search(said))
         short = len(said.split()) <= 4
         if waiting and (wants or (short and form.YES.match(said))):
             self.ended = "The applicant asked to stop and to be called by a person."
@@ -493,7 +571,8 @@ class State:
                     problems.append(f'{iid}: "{text}" was heard, and no number is in it. It is NOT saved yet. Say what you heard and ask for the number once more.')
                 else:
                     a["flag"] = "the dose was not told as a number"
-            for heard, like in [] if letters else checks.doubts(text):
+            own = set(re.findall(r"[a-z]+", speech.roman(" ".join([t["text"] for t in self.transcript] + [self.said])).lower()))
+            for heard, like in [] if letters else [d for d in checks.doubts(text) if d[1] or re.search(r"[^\x00-\x7f]", self.said) or all(checks.near(w, own) for w in d[0].split())]:  # a word of ours, or of the model's, is no name they said
                 if not like and heard not in self.looked_up:
                     self.unknown += [(iid, heard)] if (iid, heard) not in self.unknown else []  # for Gemini, before anything is asked
                 elif not like:
@@ -540,6 +619,8 @@ class State:
         found = self.looked_up.get(heard) or {}
         q, answers, c = self.question(iid)
         a = answers.get(q["id"]) if q else None
+        if found.get("not_a_name"):
+            return  # an ordinary word (prism.py): nothing to ask, and nothing to flag
         if found.get("known"):
             name = found.get("name") or heard.title()
             if a and c and c["condition"] in checks.KINDS and checks.gemini_speaks_for(found) and c["condition"] not in checks.gemini_kinds(found):

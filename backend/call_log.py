@@ -90,6 +90,8 @@ class Log:
             "llm": (u["prompt"] - u["cached"]) * self.price["llm_in"] + u["cached"] * self.price["llm_cached"] + u["output"] * self.price["llm_out"],
             "text_to_speech": sum(u[m] * PRICE[m] for m in ("bulbul:v4-flash", "bulbul:v3")),
         }
+        if u.get("prism_tokens"):  # the decision model, when it is on: Rs 4 a million tokens (prism.py)
+            parts["decisions"] = u["prism_tokens"] * 4 / 1e6
         total, mins = sum(parts.values()), max(time.monotonic() - self.start, 1) / 60
         return {**{k: round(v, 3) for k, v in parts.items()}, "total": round(total, 3), "per_minute": round(total / mins, 3)}
 
