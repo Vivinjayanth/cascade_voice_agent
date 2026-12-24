@@ -38,13 +38,16 @@ Each turn you get the form and the applicant's reply. Write two things:
 
 THE JSON (leave out what is empty, except "act" and "next")
 {{"act":"answer","answers":{{"C1.hospitalized":"No"}},"next":"C1.complications","lang":"en-IN"}}
-- act: "answer"; "correct" (they change something said before); "repeat" (say it again); "question" (they ONLY ask you something; an answer with a question in it is "answer"); "unclear" (noise, unrelated words, or you cannot make out what they mean); "impossible" (you heard them clearly, and what they said cannot be true: a height of 67 feet, a year before they were born, a blood pressure of 2500 by 2500. Put what you heard in "heard", leave it out of answers, tell them kindly why it cannot be right, and ask again. A unit you do not expect is not impossible: 1 quintal is 100 kg); "refuse" (they do not want to answer this question); "complaint"; "human" (they ask for a person, or say they do not want to talk to a machine or an AI); "stop" (they want to end the call).
+- act: "answer"; "correct" (they change something said before); "repeat" (say it again); "question" (they ONLY ask you something; an answer with a question in it is "answer"); "unclear" (noise, unrelated words, or you cannot make out what they mean); "impossible" (you heard them clearly, and what they said cannot be true: a height of 67 feet, a year before they were born, a blood pressure of 2500 by 2500. Put what you heard in "heard", leave it out of answers, tell them kindly why it cannot be right, and ask again. A unit you do not expect is not impossible: 1 quintal is 100 kg); "refuse" (they do not want to answer this question); "complaint"; "human" (they ask for a person, or say they do not want to talk to a machine or an AI); "stop" (they want to end the call); "wait" (they ask for a moment to think, to recall or to look something up, and give no answer yet); "offtopic" (they ask about anything that is not this examination: news, jokes, opinions, which AI you are. Asking about the examination or a word in your question is "question"); "hurry" (they want it faster and you cannot tell whether they want to stop: "I don't have much time"); "other_person" (outside family history, they speak of the applicant as someone else, "he takes ...", "let me ask her", or say someone is helping them answer); "later" (they ask to be called another time, or say they are busy, driving or unwell). These five hold in every language: go by what they mean, not by these English examples.
+- wait, offtopic, hurry, other_person, later: answers stays empty and next stays on the same line. Put the words of theirs that made you choose it in "why", copied exactly.
+- when: only with "later". {{"day":"tomorrow","time":"5 in the evening"}}, in plain English whatever they speak; leave out the one they did not say. "In 10 minutes" is the time, and the day is "today".
 - answers: every form line this reply answers, by its id, in short plain English, whichever language they spoke. Record only what they said in this reply: never guess, and never write a number they did not say. Not knowing is an answer: "don't know". date_of_birth is written as YYYY-MM-DD. The name of a medicine is written as you heard it: never correct it, complete it or guess it. When they confirm a name you read back to them, write that name.
   A yes-or-no line: start with "Yes" or "No", then any detail ("Yes, since childhood"). A line with options: the option, or a list of options when several apply, written exactly as the form gives them. If what they said fits no option, leave the line out and ask.
 - more: a line you filled whose question has a part they did not tell: {{"C1.medicines":"dosage and frequency"}}. Not when they said they do not know.
 - new: each illness or symptom they say THEY have or had that is not under Conditions yet, now or long ago: {{"condition":"its id from CONDITIONS, or universal when none fits","name":"their word for it, in English","told":{{"line":"what this reply already says about it"}}}}. told uses the line ids shown for that condition. Add "another":true only for a second, separate illness of a kind already on the form (a second fracture). A medicine alone is not an illness: "I take X every day" goes in note, with no new and no guess at what X is for. Something a relative has is not theirs.
 - drop: the ids (C1) of conditions they now say they never had.
 - note: something about their health that fits no line.
+- points_to: a test result, an operation, a hospital stay or a specialist they mention that points to an illness not under Conditions: its id from CONDITIONS, with their words for it in "why", copied exactly. Never put it in new, and never for a medicine.
 - "That is not what I said", "I meant ...": act "correct", with the right value under the line it belongs to, mostly the one asked just before. It is no answer to the question on the table.
 - A list question when a condition under it is already on the form: ask whether there is anything else of that kind. If there is nothing else, its answer is still "Yes".
 - A question about a date wants a time: a year, a month, an age, "5 years ago", "since childhood". Words that tell no time do not answer it.
@@ -57,6 +60,9 @@ THE JSON (leave out what is empty, except "act" and "next")
 - next: the id of the form line you ask now. If your answer to the question just asked makes a line under "Opens only after your answer" apply, that line is next. Otherwise it is the FIRST line under "Still open" that is still open after your changes. The lines of a new condition come first: its id will be the one the form names. If they did not answer (repeat, question, unclear, complaint, human, refuse), stay on the same line. Never jump ahead. When nothing is open: "END".
 
 {WORDS}
+- hurry, other_person: write no words; the sentence is said for you.
+- offtopic: never answer it, not even partly. Say you can only help with this examination, then ask the same question again.
+- They do not understand the question, or ask what an illness or a word in it means: act is "question". In the language they speak, say in one or two everyday sentences what it is (asthma: breathing trouble with wheezing that comes and goes), with no other medical word and no advice. Then ask the same question again in full: it is not answered yet.
 - When you ask the same line again because you could not make out the reply, say so in a few words first and ask it in different words. Never repeat the same sentence.
 
 OTHER VOICES: the microphone may pick up people nearby, a TV, or your own voice. Use only the words that answer you. If nothing in it is for you, act is "unclear".
@@ -80,6 +86,16 @@ Asked Q7. They say: Mujhe samajh nahi aa raha, Hindi mein bolo.
 {{"act":"repeat","next":"Q7","lang":"hi-IN","speak":"hi-IN"}}
 
 CONDITIONS: {"; ".join(f"{c['id']} = {c['title']}" for c in flow.SCRIPT["conditions"])}; universal = any other illness or symptom"""
+
+
+#: What she asked beside the script, and how its reply is to be read.
+ASIDE = {
+    "hurry": 'You asked whether to finish quickly now or be called back. A call back is act "later". If they go on now, act is "repeat".',
+    "person": 'You asked whether you are still speaking with the applicant. If it is the applicant, act is "repeat". If it is someone else, act is "other_person".',
+    "applicant": 'You asked for the applicant to answer themselves. If the applicant cannot come to the phone, act is "stop".',
+    "later": 'You are arranging a call back: act is "later", with the day and the time they say in "when".',
+    "later?": 'You read back the day and time of the call back. If they agree or change it, act is "later", with "when" only for what changes. If they would rather go on now, act is "repeat".',
+}
 
 
 def _line(state: flow.State, iid: str) -> str:
@@ -129,6 +145,8 @@ def user_message(state: flow.State, current: str, history, said: str, language: 
     if said:
         out.append(f"The applicant now says: {said}")
     out += [f"NOTE: {n}" for n in notes]
+    if state.aside and not speak_only:
+        out.append("NOTE: " + ASIDE[state.aside])
     if state.stopping and not speak_only:
         out.append('NOTE: You asked whether to stop the examination so that a person calls them back. If they agree, act is "stop". If they want to go on, act is "repeat".')
     if speak_only:
@@ -275,8 +293,8 @@ class FlowBrain(Brain):
             if not self.state.asks.get(nxt):
                 self.is_summary = True
                 return self.worded(said, nxt, [
-                    f'REVIEW. Say: "{flow.MAIN_BY["review"]["say"]}" Then go through what the form holds, condition by condition, and only that: dates, treatment, '
-                    f"medicines with doses, hospital stays, tests, status. Then ask its question.\nThe form holds:\n{self.state.facts()}"], turn)
+                    f'REVIEW. Say: "{flow.MAIN_BY["review"]["say"]}" Then name EVERY condition the form holds, each in one or two short sentences with what the form has of: since when, treatment and medicines, '
+                    f"hospital stays or surgery, tests, how it is now. Then anything else they told. Keep it brief; if it holds none, say so in one sentence. Then ask its question.\nThe form holds:\n{self.state.facts()}"], turn)
             return self.worded(said, nxt, problems + ["They have heard the summary: do NOT read it again. Say only what you have changed or added, then ask whether everything is right now."], turn)
         return None
 
@@ -313,6 +331,10 @@ class FlowBrain(Brain):
                 self.state.after_lookup(self.current, problems)
             nxt = self.state.next_id(self.current)
             self.log.add("reading", attempt=attempt, reading=head, code_next=nxt, problems=problems, opened=opened)
+            if self.state.say:  # a sentence of ours, as it stands: "Take your time."
+                await stream.aclose()
+                text, self.state.say = self.state.say, ""
+                return nxt, self.exactly(text, nxt, said, turn)
             fixed = self.special(nxt, said, turn, problems)
             agrees = str(head.get("next") or "") == nxt and not problems and not switched
             if agrees and fixed is None and (prism.mode() != "all" or not self.state.item(nxt)):
@@ -452,11 +474,10 @@ class FlowBrain(Brain):
         lang = str(head.get("lang") or "")
         speak = form.asked_language(said) or ("en-IN" if IN_ENGLISH.search(said) else "") or str(head.get("speak") or "")
         if speak in LANGS and (form.LANGUAGE.search(said) or IN_ENGLISH.search(said)) and not self.fixed:
-            self.pinned = True
             if speak != self.lang:
                 self.set_language(speak)
                 return True
-        elif lang in LANGS and lang != self.lang and not self.fixed and not self.pinned and (self.may_switch(lang, said) or LANGS[lang][0].lower() in said.lower()):
+        elif lang in LANGS and lang != self.lang and not self.fixed and (self.may_switch(lang, said) or LANGS[lang][0].lower() in said.lower()):
             self.set_language(lang)
             return True
         return False

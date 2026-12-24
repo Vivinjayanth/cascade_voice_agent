@@ -15,6 +15,7 @@ import asyncio
 import hashlib
 import json
 import re
+import unicodedata
 from datetime import date
 from pathlib import Path
 
@@ -38,7 +39,14 @@ STOP_WORDS = MAIN_BY["consent"]["on_answer"]["No"]["say"]
 #: A question is asked this often before it is left for a person; and heard this often at most, whatever they say.
 MAX_ASKS, MAX_HEARD = 3, 6
 #: Replies that are no answer and no failed try: they asked something back.
-FREE = ("repeat", "question", "complaint", "human", "stop", "wait")
+#: Replies about the call itself, not about the question: something else altogether, in a hurry, someone else speaking, call me later.
+ASIDE = ("offtopic", "hurry", "other_person", "later")
+FREE = ("repeat", "question", "complaint", "human", "stop", "wait") + ASIDE
+#: A question from a test, an operation or a specialist is put in this often in a call.
+MAX_SIGNS = 3
+HURRY = "Would you like to finish quickly now, or shall I call you back at a better time?"
+STILL_YOU = "Just to check, am I still speaking with {name}?"
+CALL_BACK = "Thank you. We will call you back {when}, and carry on from where we stopped. Have a good day."
 NO_ANSWER = FREE + ("unclear", "impossible")
 #: They ask to hear it again: never a yes or a no, whatever was read into it.
 ASKS_BACK = re.compile(r"\b(?:tell me|say (?:it|that) again|come again|repeat|pardon|what (?:did you|was (?:that|the question))|didn'?t (?:get|hear|understand|catch))\b|^\W*(?:(?:ah+|oh+|uh+|hm+)\W+)?sorry\b", re.I)
@@ -70,6 +78,11 @@ LABEL = {"consent": "Consent to proceed", "declaration": "Final declaration", "r
 
 def _norm(text) -> str:
     return re.sub(r"[^a-z0-9]+", " ", str(text).lower()).strip()
+
+
+def _spoken(text) -> str:
+    """Their words in any script, without the marks between them: for finding what the model copied in what they said."""
+    return " ".join("".join(ch if unicodedata.category(ch)[0] in "LMN" else " " for ch in str(text).casefold()).split())
 
 
 def _words(text) -> set[str]:
@@ -120,6 +133,11 @@ class State:
         self.looked_up: dict[str, dict] = {}  # names on no list, and what Gemini said of each
         self.unknown: list[tuple[str, str]] = []  # (line, name) still to be looked up
         self.stopping = False  # asked whether they want to stop
+        self.aside = ""  # what she asked beside the script and waits to hear about: "hurry", "person", "applicant", "later", "later?"
+        self.say = ""  # a sentence to be spoken as it stands, in place of the model's words
+        self.hurried = False
+        self.persons = 0  # times she asked whether it is still the applicant
+        self.callback: dict[str, str] = {}  # the day and the time they want to be called back
         self.n = 0  # the reply being read
         self.said = ""
         self.recorded: dict[str, str] = {}  # condition -> the answers a record was last asked for
@@ -304,6 +322,10 @@ class State:
         if q["type"] in ("single_choice", "multi_choice"):
             return "", False
         why = checks.odd_time(self.text(iid), q["type"], text, self.born())
+        c = self.conditions.get(iid.split(".")[0]) if "." in iid else None
+        for word, year in (COND[c["condition"]].get("first_known", {}) if c and not why else {}).items():
+            if _norm(word) in _norm(f"{c['name']} {text}"):
+                why = why or checks.too_early(text, word, year)
         return why, bool(why)
 
     def write(self, iid: str, value, n: int, problems: list[str], current: str = "") -> bool:
@@ -367,8 +389,12 @@ class State:
         name = name or ("" if cond == UNIVERSAL else COND[cond]["title"])
         if not name:
             return "", False
-        if not self.fits(COND[cond]):
-            self.notes.append(f"{name}: told of, but its questions are not for this applicant's gender.")
+        other = {"male": "female", "female": "male"}.get(self.gender() or "")
+        if other and (COND[cond].get("applies_to") == other or any(_norm(w) in _norm(name) for w in COND[cond].get("names_for", {}).get(other, []))):
+            # "I am male" - "I have PCOD": never taken as it stands, never dropped without a word.
+            self._flag(f"{name}: told of, but the form says {self.gender()}. Not recorded: check the gender or the illness.")
+            problems.append(f"{current}: {name} is NOT written down: it is a condition of {'women' if other == 'female' else 'men'}, and they said they are {self.gender()}. "
+                            "Tell them so kindly in one sentence, and that they may correct their gender or the name of the illness. Then go on.")
             return "", False
         for cid, c in self.live():
             same_kind = c["condition"] == cond and (not new.get("another") if cond != UNIVERSAL else bool(_words(name) & _words(c["name"])))
@@ -418,6 +444,10 @@ class State:
         act = str(reading.get("act") or "answer")
         self.n, self.said = n, said
         if self._leaving(act, current, said, problems):
+            self.transcript.append({"n": n, "who": "applicant", "text": said, "asked": current, "act": act, "tags": []})
+            return problems, opened
+        act, handled = self._aside(reading, act, current, said, problems)
+        if handled:
             self.transcript.append({"n": n, "who": "applicant", "text": said, "asked": current, "act": act, "tags": []})
             return problems, opened
         answers = dict(reading["answers"]) if isinstance(reading.get("answers"), dict) and act not in NO_ANSWER else {}
@@ -497,6 +527,7 @@ class State:
             self.free[current] = self.free.get(current, 0) + 1  # asked again because of what we found, not because they did not answer
         self._tries(current, act, n, problems)
         self._wonder()
+        self._sign(reading, said)
         self.transcript.append({"n": n, "who": "applicant", "text": said, "asked": current, "act": act, "tags": wrote})
         return problems, opened
 
@@ -563,6 +594,72 @@ class State:
             problems.append(f"{current}: they want to go on. Say so in a word, and ask {current} again.")
             return True
         return False
+
+    def _aside(self, reading: dict, act: str, current: str, said: str, problems: list[str]) -> tuple[str, bool]:
+        """A reply about the call, not about the question. Nothing of it is written on the form, and it is no failed try.
+        Returns (how the reply is read on, True when this was all there is to it)."""
+        was, self.aside = self.aside, ""
+        why = str(reading.get("why") or "")
+        shown = bool(_spoken(why)) and _spoken(why) in _spoken(said)  # the label alone is not believed: their own words must carry it
+        yes = form.yes_no(said) if len(said.split()) <= 6 else None
+
+        def beside(note: str = "") -> tuple[str, bool]:
+            self.free[current] = self.free.get(current, 0) + 1
+            problems.extend([f"{current}: {note}"] if note else [])
+            return act, True
+
+        when = reading.get("when") if act == "later" and isinstance(reading.get("when"), dict) else {}
+        when = {k: str(when[k])[:60] for k in ("day", "time") if when.get(k) and str(when[k])[:60] != self.callback.get(k)}
+        if was == "later?" and not when and (yes == "yes" or (act == "later" and yes != "no")):  # read back, and right
+            agreed = ", ".join(self.callback[k] for k in ("day", "time"))
+            self.ended = f"The applicant asked to be called back: {agreed}."
+            self._flag(self.ended)
+            self.say = CALL_BACK.format(when=agreed)
+            return act, True
+        if act == "later" and (shown or was in ("hurry", "later", "later?")):
+            self.callback.update(when)
+            self._flag("The applicant asked to be called back at another time.")
+            missing = [k for k in ("day", "time") if k not in self.callback]
+            self.aside = "later" if missing else "later?"
+            return beside(f"they ask to be called back. Ask which {' and what '.join(missing)} suits them, and nothing else." if missing else
+                          f"they ask to be called back. Say back: {self.callback['day']}, {self.callback['time']}. Ask whether that is right, and nothing else.")
+        if was in ("later", "later?") and act == "repeat":
+            self.callback = {}  # they go on with the examination after all
+        elif was == "later?" and act not in ASIDE:  # neither a yes we know, nor a change: asked once more, whatever language it was in
+            self.aside = was
+            return beside(f"it is not clear whether {self.callback['day']}, {self.callback['time']} is right for the call back. Ask that again, and nothing else.")
+        if act == "hurry" and not self.hurried:
+            self.hurried, self.aside, self.say = True, "hurry", HURRY
+            return beside()
+        if act == "hurry":
+            return beside(f"they are in a hurry. Say you will be quick, and ask {current} again in full: never skip or shorten it.")
+        if act == "other_person" and (shown or was == "person"):
+            self._flag(f"Reply {self.n}: someone else may be answering for the applicant" + (f' ("{why[:80]}").' if shown else "."))
+            if was == "person" or self.persons >= 2:  # they said so, or it keeps happening
+                self.aside = "applicant"
+                return beside("someone else is answering. Ask politely for the applicant to answer in their own words, and nothing else.")
+            name = (self.main.get("full_name") or {}).get("value") if (self.main.get("full_name") or {}).get("status") == "answered" else ""
+            self.persons, self.aside, self.say = self.persons + 1, "person", STILL_YOU.format(name=name or "the applicant")
+            return beside()
+        if was == "hurry" and (act in NO_ANSWER or not reading.get("answers")):
+            return beside(f"they chose to go on now. Say so in a word, and ask {current} again in full.")
+        if act in ("later", "other_person"):
+            return "unclear", False  # said too often, or their words do not show it: asked again
+        return act, False
+
+    def _sign(self, reading: dict, said: str) -> None:
+        """A test result, an operation, a hospital stay or a specialist that points to an illness they have not told: asked about once, like a medicine."""
+        kind, why = str(reading.get("points_to") or ""), str(reading.get("why") or "")
+        signs = [a for a in self.asks_about.values() if "sign" in a]
+        if kind not in COND or kind == UNIVERSAL or not _spoken(why) or _spoken(why) not in _spoken(said) or len(signs) >= MAX_SIGNS:
+            return
+        own = [q["id"] for q in MAIN if kind in q.get("leads_to", [])]
+        if kind in {a["condition"] for a in self.asks_about.values()} or any(c["condition"] == kind for _, c in self.live()) or any(self.applies(i) and self.is_open(i) for i in own):
+            return  # told already, asked already, or its own question is still to come
+        title, iid = COND[kind]["title"], f"med_{len(self.asks_about) + 1}"
+        earlier = "Earlier you said no when asked about this. " if any((self.main.get(i) or {}).get("value") == "No" for i in own) else ""
+        self.asks_about[iid] = {"id": iid, "type": "yes_no", "condition": kind, "sign": why[:80], "name": title,
+                                "question": f"You mentioned {why[:80]}. {earlier}Have you ever been diagnosed with or treated for {title}?"}
 
     def _medicines(self, current: str, wrote: list[str], problems: list[str]) -> None:
         """The medicines named in what was just written: one never given for this illness, and a name that is on no list."""
@@ -704,7 +801,7 @@ class State:
     def _settle(self, wrote: list[str], opened: list[str], problems: list[str]) -> None:
         for iid in [i for i in wrote if i in self.asks_about and self.main[i]["value"] == "Yes"]:
             about = self.asks_about[iid]
-            cid, fresh = self.open({"condition": about["condition"], "name": re.sub(r"^an? | or another.*|, such as.*", "", checks.ASK[about["condition"]])}, iid, problems)
+            cid, fresh = self.open({"condition": about["condition"], "name": about.get("name") or re.sub(r"^an? | or another.*|, such as.*", "", checks.ASK[about["condition"]])}, iid, problems)
             opened += [cid] if fresh else []
         for iid in [i for i in wrote if i in NAMES]:
             q, a = MAIN_BY[iid], self.main[iid]
@@ -729,6 +826,7 @@ class State:
             self._flag(self.ended)
         if (self.main.get("declaration") or {}).get("value") == "No":
             self._flag("The applicant did not agree with the final declaration.")
+            self.ended = self.ended or "The applicant did not agree with the final declaration."  # not argued with: the team calls them
         review = self.main.get("review_correct")
         if review and review.get("value") == "No" and review["status"] == "answered":
             del self.main["review_correct"]  # something is to be changed: asked again once it is

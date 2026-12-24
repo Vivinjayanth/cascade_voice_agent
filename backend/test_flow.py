@@ -565,6 +565,129 @@ def test_the_three_ways_to_the_words():
     asyncio.run(go())
 
 
+def test_replies_about_the_call_itself_write_nothing():
+    s = flow.State()
+    walk(s, upto="Q3")
+    _, problems = say(s, {}, said="What is the weather like today?", act="offtopic")
+    assert "Q3" not in s.main and not problems and s.free["Q3"] == 1  # no failed try: the model says it only helps with this, and asks again
+
+    cur, problems = say(s, {}, said="I don't have much time.", act="hurry")
+    assert s.say == flow.HURRY and s.aside == "hurry" and not problems
+    _, problems = say(s, {}, said="Let us finish it now.", act="repeat")
+    assert "chose to go on now" in problems[0] and not s.aside and "Q3" not in s.main
+    s.say = ""
+    _, problems = say(s, {}, said="Please be quick.", act="hurry")  # asked once in a call: after that she only goes on, and skips nothing
+    assert not s.say and "never skip or shorten" in problems[0]
+
+
+def test_a_call_back_needs_their_words_a_day_and_a_time_and_their_yes():
+    s = flow.State()
+    walk(s, upto="Q3")
+    say(s, {"why": "call me later", "when": {"day": "tomorrow"}}, said="No, nothing like that.", act="later")  # the label alone is not believed
+    assert not s.callback and not s.flags and s.transcript[-1]["act"] == "unclear"
+    _, problems = say(s, {"why": "I am driving", "when": {"day": "tomorrow"}}, said="I am driving now, call tomorrow.", act="later")
+    assert "Ask which time suits them" in problems[0] and s.aside == "later" and "Q3" not in s.main
+    _, problems = say(s, {"when": {"time": "5 in the evening"}}, said="Evening five.", act="later")
+    assert "Say back: tomorrow, 5 in the evening" in problems[0] and s.aside == "later?"
+    _, problems = say(s, {"when": {"time": "6 in the evening"}}, said="No, make it six.", act="later")  # changed: read back once more
+    assert "Say back: tomorrow, 6 in the evening" in problems[0] and not s.ended
+    say(s, {}, said="Yes, fine.")
+    assert s.ended == "The applicant asked to be called back: tomorrow, 6 in the evening." and s.say.startswith("Thank you. We will call you back tomorrow, 6 in the evening")
+    r = s.report()
+    assert s.next_id(s.now) == flow.END and not r["complete"] and s.ended in r["needs_review"] and "Q3" not in s.main
+
+    s = flow.State()
+    walk(s, upto="Q3")
+    say(s, {"why": "busy", "when": {"day": "today", "time": "in 10 minutes"}}, said="Busy, call in 10 minutes.", act="later")
+    say(s, {}, said="No, let us do it now.", act="repeat")  # they go on after all: nothing is kept of it
+    assert not s.callback and not s.ended and s.next_id(s.now) == "Q3"
+
+
+def test_someone_else_answering_is_asked_about_and_flagged():
+    s = flow.State()
+    walk(s, upto="Q3")
+    say(s, {"why": "she takes"}, said="No, nothing.", act="other_person")  # their words do not show it
+    assert not s.flags and not s.say
+    say(s, {"why": "He takes"}, said="He takes tablets for that.", act="other_person")
+    assert s.say == "Just to check, am I still speaking with Asha Rao?" and s.aside == "person" and "someone else may be answering" in s.flags[0] and "Q3" not in s.main
+    s.say = ""
+    _, problems = say(s, {}, said="No, I am her husband.", act="other_person")
+    assert "Ask politely for the applicant to answer in their own words" in problems[0] and s.aside == "applicant" and not s.say
+    _, problems = say(s, {}, said="She cannot come now.", act="stop")  # ends the way any wish to stop does: asked once, then the team calls
+    assert s.stopping and "someone from the team calls them back" in problems[0]
+
+    s = flow.State()
+    walk(s, upto="Q3")
+    say(s, {"why": "let me ask him"}, said="Wait, let me ask him.", act="other_person")
+    _, problems = say(s, {}, said="Yes, it is me.", act="repeat")
+    assert not problems and not s.aside and s.next_id(s.now) == "Q3"
+
+
+def test_a_test_or_an_operation_that_points_to_an_illness_is_asked_about_once():
+    s = flow.State()
+    walk(s, upto="Q13")  # no to Q11, the kidney question
+    say(s, {"answers": {"Q13": "No"}, "points_to": "kidney_stones", "why": "a stone from my liver"}, said="No. They removed a stone from my kidney once.")
+    assert not s.asks_about  # words they did not say: nothing is asked
+    s.main.pop("Q13")
+    say(s, {"answers": {"Q13": "No"}, "points_to": "kidney_stones", "why": "removed a stone from my kidney"}, said="No. They removed a stone from my kidney once.")
+    q = s.asks_about["med_1"]
+    assert s.main["Q13"]["value"] == "No" and q["question"].startswith("You mentioned removed a stone from my kidney. Earlier you said no when asked about this. Have you ever been diagnosed with or treated for")
+    assert not s.conditions and s.next_id(s.now) == "med_1"  # only a question: the condition opens on their own yes
+    say(s, {"answers": {"med_1": "Yes"}, "points_to": "kidney_stones", "why": "yes"}, said="Yes, two years ago.")
+    assert [c["condition"] for c in s.conditions.values()] == ["kidney_stones"] and len(s.asks_about) == 1 and s.next_id(s.now).startswith("C1.")
+
+    s = flow.State()
+    walk(s, upto="Q13")
+    say(s, {"answers": {"Q13": "No"}, "points_to": "kidney_stones", "why": "stone"}, said="No. I had a stone removed.")
+    say(s, {"answers": {"med_1": "No"}})
+    assert s.main["med_1"]["value"] == "No" and not s.conditions and s.next_id(s.now) == "Q14"  # a no is taken as it stands
+    walk(s, upto="declaration")
+    say(s, {"answers": {"declaration": "No"}})
+    assert s.next_id(s.now) == flow.END and s.ended == "The applicant did not agree with the final declaration."  # not argued with: the team calls them
+
+
+def test_her_own_sentences_are_spoken_as_they_stand():
+    async def go():
+        m = Mind(['{"act":"hurry","next":"Q3","why":"no time"}\nOkay, quickly then.'])
+        walk(m.state, upto="Q3")
+        m.current = "Q3"; m.heard_out("Q3")
+        assert await heard(m, "I have no time") == ("Q3", flow.HURRY) and len(m.asked_for) == 1  # no words of the model's, and no second request
+        m.state.hurried, m.state.aside = False, ""
+        m.set_language("hi-IN")
+        m.outputs = ['{"act":"hurry","next":"Q3","why":"time nahi hai"}\nx', "अभी जल्दी पूरा करें, या बाद में फ़ोन करूँ?"]
+        assert (await heard(m, "mere paas time nahi hai"))[1] == "अभी जल्दी पूरा करें, या बाद में फ़ोन करूँ?" and "all of it and nothing else: Would you like to finish quickly" in m.asked_for[-1][1][0]  # another language: one request for that sentence
+        shown = lambda: flow_brain.user_message(m.state, "Q3", [], "ok", "English", [], "")  # noqa: E731
+        assert "- hurry, other_person: write no words" in flow_brain.SYSTEM and "You are arranging a call back" not in shown()
+        m.state.aside = "later"
+        assert "NOTE: You are arranging a call back" in shown()  # while she waits for a day and a time, the model is told how to read the reply
+    asyncio.run(go())
+
+
+def test_the_call_behaviours_hold_in_any_language_and_a_question_explained_is_still_open():
+    s = flow.State()
+    walk(s, upto="Q3")
+    say(s, {"why": "वो रोज़ गोली लेते हैं"}, said="जी, वो रोज़ गोली लेते हैं।", act="other_person")  # Hindi letters: their words are found all the same
+    assert s.say.startswith("Just to check, am I still speaking with") and "वो रोज़ गोली लेते हैं" in s.flags[0]
+    s = flow.State()
+    walk(s, upto="Q3")
+    say(s, {"why": "ನಾಳೆ ಕರೆ ಮಾಡಿ", "when": {"day": "tomorrow", "time": "10 in the morning"}}, said="ಈಗ ಬೇಡ, ನಾಳೆ ಕರೆ ಮಾಡಿ, ಬೆಳಿಗ್ಗೆ ಹತ್ತು ಗಂಟೆಗೆ.", act="later")  # Kannada
+    assert s.aside == "later?" and s.callback == {"day": "tomorrow", "time": "10 in the morning"}
+    _, problems = say(s, {}, said="Seri, pannunga.")  # a yes our own lists do not know (Tamil in English letters), and the model did not say "later": asked once more, never dropped
+    assert s.aside == "later?" and "Ask that again" in problems[0] and s.callback and not s.ended
+    say(s, {}, said="Seri, pannunga.", act="later")  # the model reads it as agreeing: no word list of ours is needed
+    assert s.ended == "The applicant asked to be called back: tomorrow, 10 in the morning."
+    s = flow.State()
+    walk(s, upto="Q3")
+    say(s, {"why": "busy", "when": {"day": "today", "time": "at 6"}}, said="I am busy, call today at 6.", act="later")
+    say(s, {}, said="ஆமாம், சரி.")  # and a yes in Tamil letters is known as it stands
+    assert s.ended == "The applicant asked to be called back: today, at 6."
+    s = flow.State()
+    walk(s, upto="Q3")
+    cur, problems = say(s, {"answers": {"Q3": "No"}}, said="अस्थमा क्या होता है?", act="question")  # they ask what a word means: explained, and not an answer
+    assert cur == "Q3" and "Q3" not in s.main and not problems and s.next_id(s.now) == "Q3" and s.free["Q3"] == 1
+    assert "what an illness or a word in it means" in flow_brain.SYSTEM and "it is not answered yet" in flow_brain.SYSTEM and "These five hold in every language" in flow_brain.SYSTEM
+
+
 def test_a_new_condition_is_read_once_more_and_the_closing_words_are_the_scripts():
     async def go():
         m = Mind([])
@@ -751,7 +874,37 @@ def test_one_word_of_another_language_does_not_change_the_language():
     head = {"act": "repeat", "next": "date_of_birth", "lang": "kn-IN"}
     m.fixed = False  # no language was chosen on the page
     m.set_language("kn-IN")
-    assert m.language(head, "Artha aagilla nanage Englishalli kelu.") and m.lang == "en-IN" and m.pinned  # asked for in Kannada, in English letters
+    assert m.language(head, "Artha aagilla nanage Englishalli kelu.") and m.lang == "en-IN"  # asked for in Kannada, in English letters
+
+
+def test_the_call_of_24_dec_language_never_locked_an_illness_of_the_other_sex_and_one_before_its_time():
+    m = Mind([])
+    m.fixed, m.current = False, "Q3"
+    assert not m.language({"lang": "en-IN"}, "English around 20 years back.") and m.lang == "en-IN"  # a language named by the way...
+    assert m.language({"lang": "kn-IN"}, "Naanu answer maadteeni.") and m.lang == "kn-IN"  # ...locks nothing: the next reply in another one is followed
+    assert not m.language({"lang": "en-IN"}, "No, sorry.") and m.language({"lang": "en-IN"}, "I am a male, I do not have that.") and m.lang == "en-IN"
+
+    s = flow.State()
+    walk(s, upto="Q8")  # a man (WHO)
+    _, problems = say(s, {"answers": {"Q8": "No"}, "new": [{"condition": "hormonal", "name": "PCOS and PCOD"}]}, said="No, I don't have any. I have PCOS and PCOD.")
+    assert not s.conditions and "condition of women" in problems[-1] and "they said they are male" in problems[-1]
+    assert s.flags == ["PCOS and PCOD: told of, but the form says male. Not recorded: check the gender or the illness."]
+    say(s, {"answers": {"Q9": "No"}, "new": [{"condition": "hormonal", "name": "pituitary problem"}, {"condition": "pregnancy", "name": "pregnancy"}]}, said="No. A pituitary problem, and I am pregnant.")
+    assert [c["name"] for c in s.conditions.values()] == ["pituitary problem"] and s.flags[-1].startswith("pregnancy: told of, but the form says male")  # the same kind under a name of his own is taken
+
+    day = flow.checks.date(2026, 12, 24)
+    assert flow.checks.too_early("COVID-19, March 2015", "COVID", 2019, day) == "2015 cannot be the year: COVID was first known in 2019"
+    assert "2016" in flow.checks.too_early("ten years back", "COVID", 2019, day) and not flow.checks.too_early("in 2021, Dolo 650 mg for 5 days", "COVID", 2019, day)
+    s = flow.State()
+    walk(s, upto="Q19")
+    say(s, {"answers": {"Q19": "Yes"}, "new": [{"condition": "fever_covid_dengue_typhoid", "name": "COVID-19"}]}, said="Yes, I had COVID-19.")
+    cur, problems = say(s, {"answers": {"C1.diagnosis_and_date": "COVID-19, in 2015"}}, said="COVID-19, in 2015.")
+    assert cur == "C1.diagnosis_and_date" and "first known in 2019" in " ".join(problems) and s.next_id(s.now) == cur, problems
+    s = flow.State()
+    walk(s, upto="Q19")
+    say(s, {"answers": {"Q19": "Yes"}, "new": [{"condition": "fever_covid_dengue_typhoid", "name": "typhoid"}]}, said="Yes, I had typhoid.")
+    cur, problems = say(s, {"answers": {"C1.diagnosis_and_date": "typhoid, in 2015"}}, said="Typhoid, in 2015.")
+    assert not problems and s.next_id(s.now) != cur  # the year is wrong for COVID only
 
 
 # -- the decision model (prism.py): a second opinion, behind TELEMER_PRISM ------------------------------

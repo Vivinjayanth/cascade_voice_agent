@@ -44,7 +44,7 @@ from pipecat.turns.user_stop import ExternalUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
-from brain import API, FILLER, LANGS, LLM_MODEL, MAX_HOLDS, PAUSE_MS, SILENT_SECS, VOICE_AT, Brain, _once, language_of, phrases
+from brain import API, FILLER, LANGS, LLM_MODEL, MAX_HOLDS, PACE, PAUSE_MS, SILENT_SECS, VOICE_AT, Brain, _once, language_of, phrases
 from call_log import PRICE, ROOT, Log, api_key
 from reload import LIVE, STARTED, reload_when_changed
 
@@ -417,7 +417,7 @@ async def run(connection, language: str) -> None:
     model, voice = LANGS[brain.lang][1]
     tts = SarvamTTSService(
         api_key=key, url=f"{WS}/text-to-speech/ws", sample_rate=24000, text_aggregation_mode=TextAggregationMode.TOKEN,  # brain.py sends whole phrases
-        settings=SarvamTTSService.Settings(model=model, voice=voice, language=brain.lang, min_buffer_size=30),
+        settings=SarvamTTSService.Settings(model=model, voice=voice, language=brain.lang, min_buffer_size=30, pace=PACE),
     )
     examiner = Examiner(brain, key)
     users, assistant = LLMContextAggregatorPair(LLMContext(), user_params=LLMUserAggregatorParams(
